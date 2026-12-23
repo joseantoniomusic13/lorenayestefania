@@ -31,7 +31,7 @@
     <!-- Phosphor Icons (Librería moderna de iconos) -->
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
-    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="style.css?v=10">
 </head>
 
 <body>
@@ -1079,6 +1079,25 @@
         </div>
     </div>
 
+    <!-- Overlay animado mientras se envía la reserva RSVP -->
+    <div id="rsvp-loading-overlay" class="rsvp-loading-overlay" role="status" aria-live="polite" aria-hidden="true">
+        <div class="rsvp-loading-card">
+            <div class="rsvp-loading-visual">
+                <div class="rsvp-loading-ring"></div>
+                <div class="rsvp-loading-center-icon" id="rsvp-loading-icon">
+                    <i class="ph-fill ph-heart"></i>
+                </div>
+            </div>
+            <h3 id="rsvp-loading-title" class="rsvp-loading-title">Enviando tu confirmación</h3>
+            <p id="rsvp-loading-text" class="rsvp-loading-text">Por favor, espera unos segundos mientras guardamos tu reserva.</p>
+            <div class="rsvp-loading-dots" aria-hidden="true">
+                <span></span>
+                <span></span>
+                <span></span>
+            </div>
+        </div>
+    </div>
+
     <!-- Toast de notificaciones de la App -->
     <div id="app-toast" class="app-toast" aria-live="polite"></div>
 
@@ -1092,7 +1111,7 @@
     </audio>
 
     <!-- Inicialización de Firebase v13.2.0 + Lógica de la aplicación -->
-    <script type="module" src="script.js?v=12"></script>
+    <script type="module" src="script.js?v=13"></script>
 
 </body>
 

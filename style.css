@@ -3847,3 +3847,193 @@ footer p {
     justify-content: flex-end;
   }
 }
+
+/* ==========================================================================
+   Animación de carga al enviar reserva RSVP
+   ========================================================================== */
+.rsvp-btn-spinner {
+  display: inline-block;
+  width: 17px;
+  height: 17px;
+  border: 2.5px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+#btn-submit-rsvp.is-loading {
+  cursor: wait;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.rsvp-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(42, 24, 28, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+}
+
+.rsvp-loading-overlay.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: all;
+}
+
+.rsvp-loading-card {
+  width: 100%;
+  max-width: 360px;
+  padding: 36px 28px 30px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 24px 60px rgba(58, 53, 48, 0.22);
+  text-align: center;
+  transform: translateY(14px) scale(0.96);
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rsvp-loading-overlay.is-visible .rsvp-loading-card {
+  transform: translateY(0) scale(1);
+}
+
+.rsvp-loading-visual {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  margin: 0 auto 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rsvp-loading-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 4px solid rgba(131, 52, 65, 0.14);
+  border-top-color: var(--primary);
+  border-right-color: var(--primary-light);
+  animation: spin 0.85s linear infinite;
+  transition: border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.rsvp-loading-center-icon {
+  position: relative;
+  z-index: 1;
+  font-size: 1.75rem;
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: pulse 1.4s ease-in-out infinite;
+  transition: color 0.25s ease, transform 0.25s ease;
+}
+
+.rsvp-loading-title {
+  margin: 0 0 8px;
+  font-family: var(--font-heading);
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: var(--text-dark);
+}
+
+.rsvp-loading-text {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text-light);
+}
+
+.rsvp-loading-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 18px;
+}
+
+.rsvp-loading-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  opacity: 0.28;
+  animation: rsvpDotBounce 1.2s ease-in-out infinite;
+}
+
+.rsvp-loading-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.rsvp-loading-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes rsvpDotBounce {
+  0%,
+  80%,
+  100% {
+    transform: scale(0.75);
+    opacity: 0.3;
+  }
+  40% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+
+/* Estado de éxito en el overlay */
+.rsvp-loading-overlay.is-success .rsvp-loading-ring {
+  animation: none;
+  border-color: #27ae60;
+  background: rgba(39, 174, 96, 0.1);
+}
+
+.rsvp-loading-overlay.is-success .rsvp-loading-center-icon {
+  animation: rsvpSuccessPop 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  color: #27ae60;
+  font-size: 2.2rem;
+}
+
+.rsvp-loading-overlay.is-success .rsvp-loading-dots {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.2s ease;
+}
+
+@keyframes rsvpSuccessPop {
+  0% {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rsvp-btn-spinner,
+  .rsvp-loading-ring {
+    animation-duration: 1.8s;
+  }
+  .rsvp-loading-center-icon,
+  .rsvp-loading-dots span {
+    animation: none;
+    opacity: 0.85;
+  }
+}

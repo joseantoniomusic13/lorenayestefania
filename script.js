@@ -953,6 +953,40 @@ if (btnCerrarModalBus) btnCerrarModalBus.addEventListener("click", () => cerrarM
 if (btnCancelarBusRsvp) btnCancelarBusRsvp.addEventListener("click", () => cerrarModalConfirmarBus(false));
 if (btnConfirmarBusRsvp) btnConfirmarBusRsvp.addEventListener("click", () => cerrarModalConfirmarBus(true));
 
+const rsvpLoadingOverlay = document.getElementById("rsvp-loading-overlay");
+const rsvpLoadingIcon = document.getElementById("rsvp-loading-icon");
+const rsvpLoadingTitle = document.getElementById("rsvp-loading-title");
+const rsvpLoadingText = document.getElementById("rsvp-loading-text");
+
+function mostrarOverlayEnvioRsvp(estado, titulo, texto) {
+    if (!rsvpLoadingOverlay) return;
+
+    if (estado === "hidden") {
+        rsvpLoadingOverlay.classList.remove("is-visible", "is-success");
+        rsvpLoadingOverlay.setAttribute("aria-hidden", "true");
+        rsvpLoadingOverlay.removeAttribute("aria-busy");
+        document.body.style.overflow = "";
+        return;
+    }
+
+    if (rsvpLoadingTitle && titulo) rsvpLoadingTitle.textContent = titulo;
+    if (rsvpLoadingText && texto) rsvpLoadingText.textContent = texto;
+
+    if (estado === "success") {
+        rsvpLoadingOverlay.classList.add("is-visible", "is-success");
+        rsvpLoadingOverlay.setAttribute("aria-hidden", "false");
+        rsvpLoadingOverlay.setAttribute("aria-busy", "false");
+        if (rsvpLoadingIcon) rsvpLoadingIcon.innerHTML = '<i class="ph-bold ph-check"></i>';
+    } else {
+        rsvpLoadingOverlay.classList.remove("is-success");
+        rsvpLoadingOverlay.classList.add("is-visible");
+        rsvpLoadingOverlay.setAttribute("aria-hidden", "false");
+        rsvpLoadingOverlay.setAttribute("aria-busy", "true");
+        if (rsvpLoadingIcon) rsvpLoadingIcon.innerHTML = '<i class="ph-fill ph-heart"></i>';
+    }
+    document.body.style.overflow = "hidden";
+}
+
 if (rsvpForm) {
     rsvpForm.addEventListener("submit", async function (e) {
         e.preventDefault();
@@ -974,9 +1008,18 @@ if (rsvpForm) {
         }
 
         const originalBtnText = btnSubmit.innerHTML;
-        btnSubmit.innerHTML = 'Enviando... <i class="ph ph-spinner icon-pulse"></i>';
+        btnSubmit.innerHTML = '<span class="rsvp-btn-spinner" aria-hidden="true"></span> Enviando...';
+        btnSubmit.classList.add("is-loading");
         btnSubmit.disabled = true;
         if (formMessage) formMessage.style.display = "none";
+
+        const esAsistencia = Boolean(reservaData.asiste);
+        const envioInicioMs = Date.now();
+        mostrarOverlayEnvioRsvp(
+            "loading",
+            esAsistencia ? "Enviando tu confirmación" : "Enviando tu respuesta",
+            "Por favor, espera unos segundos mientras guardamos tus datos."
+        );
 
         const isModificacion = localStorage.getItem("wedding_rsvp_status") === "confirmed";
         const existingDocId = localStorage.getItem("wedding_rsvp_doc_id");
@@ -1066,6 +1109,21 @@ if (rsvpForm) {
             localStorage.setItem("wedding_rsvp_status", "confirmed");
             localStorage.setItem("wedding_rsvp_data", JSON.stringify(Object.fromEntries(formData.entries())));
 
+            // Evitar parpadeo brusco si el envío termina demasiado rápido
+            const elapsedMs = Date.now() - envioInicioMs;
+            if (elapsedMs < 450) {
+                await new Promise(resolve => setTimeout(resolve, 450 - elapsedMs));
+            }
+
+            mostrarOverlayEnvioRsvp(
+                "success",
+                esAsistencia ? "¡Confirmación enviada!" : "¡Respuesta registrada!",
+                esAsistencia
+                    ? "Gracias por avisarnos. Ya hemos guardado tu reserva."
+                    : "Sentimos que no podáis venir. Gracias por avisarnos."
+            );
+
+            btnSubmit.classList.remove("is-loading");
             btnSubmit.innerHTML = '¡Enviado! <i class="ph ph-check-circle"></i>';
             btnSubmit.style.backgroundColor = "#27ae60";
             btnSubmit.style.color = "white";
@@ -1078,13 +1136,21 @@ if (rsvpForm) {
             }
 
             setTimeout(() => {
+                mostrarOverlayEnvioRsvp("hidden");
+            }, 1200);
+
+            setTimeout(() => {
                 btnSubmit.innerHTML = originalBtnText;
                 btnSubmit.style.backgroundColor = "";
+                btnSubmit.style.color = "";
+                btnSubmit.style.boxShadow = "";
                 btnSubmit.disabled = false;
             }, 3500);
 
         } catch (error) {
             console.error("Error al guardar confirmación:", error);
+            mostrarOverlayEnvioRsvp("hidden");
+            btnSubmit.classList.remove("is-loading");
             btnSubmit.innerHTML = originalBtnText;
             btnSubmit.disabled = false;
             if (formMessage) {

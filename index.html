@@ -31,7 +31,7 @@
     <!-- Phosphor Icons (Librería moderna de iconos) -->
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
-    <link rel="stylesheet" href="style.css?v=10">
+    <link rel="stylesheet" href="style.css?v=11">
 </head>
 
 <body>
@@ -512,6 +512,11 @@
                     <span>Distribución de Mesas</span>
                     <span class="app-tab-badge badge-pending" id="tab-count-sin-mesa">0 sin mesa</span>
                 </button>
+                <button type="button" class="app-view-tab" id="tab-vista-eliminadas" data-view="eliminadas" role="tab" aria-selected="false">
+                    <i class="ph ph-trash"></i>
+                    <span>Eliminadas</span>
+                    <span class="app-tab-badge badge-trash" id="tab-count-eliminadas">0</span>
+                </button>
             </div>
         </div>
 
@@ -622,7 +627,21 @@
                         <button type="button" class="app-filter-pill" data-filter="bus">
                             <i class="ph ph-bus"></i> Con bus <span class="pill-count" id="pill-count-bus">0</span>
                         </button>
+                        <button type="button" class="app-filter-pill pill-dup-warning" data-filter="mismo-dispositivo">
+                            <i class="ph ph-warning"></i> Mismo dispositivo <span class="pill-count" id="pill-count-mismo-dispositivo">0</span>
+                        </button>
                     </div>
+                </div>
+
+                <!-- Banner cuando se filtra por un dispositivo concreto -->
+                <div id="filtro-dispositivo-banner" class="filtro-dispositivo-banner" style="display:none;">
+                    <div class="filtro-dispositivo-banner-info">
+                        <i class="ph-fill ph-warning"></i>
+                        <span id="filtro-dispositivo-banner-text">Mostrando reservas enviadas desde el mismo dispositivo</span>
+                    </div>
+                    <button type="button" id="btn-limpiar-filtro-dispositivo" class="app-btn app-btn-secondary btn-sm">
+                        <i class="ph ph-x"></i> Ver todas
+                    </button>
                 </div>
 
                 <!-- Info de resultados filtrados -->
@@ -773,6 +792,27 @@
 
                 <!-- Grid Visual del Salón de Mesas -->
                 <div id="mesas-grid" class="mesas-visual-grid"></div>
+            </div>
+
+            <!-- ========================================================
+                 VISTA 3: RESERVAS ELIMINADAS (PAPELERA RECUPERABLE)
+                 ======================================================== -->
+            <div id="vista-eliminadas" class="app-view-panel" style="display:none;">
+                <div class="eliminadas-header-banner">
+                    <div class="eliminadas-header-icon">
+                        <i class="ph ph-clock-counter-clockwise"></i>
+                    </div>
+                    <div class="eliminadas-header-text">
+                        <h3>Reservas eliminadas por las novias</h3>
+                        <p>Aquí solo aparecen las reservas que vosotras elimináis manualmente desde el panel. Podéis <strong>recuperarlas</strong> en cualquier momento con todos sus datos (incluidas sus mesas), o eliminarlas definitivamente.</p>
+                    </div>
+                </div>
+
+                <div class="app-results-bar">
+                    <span id="eliminadas-results-count">0 reservas eliminadas</span>
+                </div>
+
+                <div id="eliminadas-cards" class="app-reservas-grid"></div>
             </div>
         </div>
     </section>
@@ -1111,7 +1151,7 @@
     </audio>
 
     <!-- Inicialización de Firebase v13.2.0 + Lógica de la aplicación -->
-    <script type="module" src="script.js?v=13"></script>
+    <script type="module" src="script.js?v=14"></script>
 
 </body>
 

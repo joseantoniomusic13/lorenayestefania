@@ -953,6 +953,50 @@ if (btnCerrarModalBus) btnCerrarModalBus.addEventListener("click", () => cerrarM
 if (btnCancelarBusRsvp) btnCancelarBusRsvp.addEventListener("click", () => cerrarModalConfirmarBus(false));
 if (btnConfirmarBusRsvp) btnConfirmarBusRsvp.addEventListener("click", () => cerrarModalConfirmarBus(true));
 
+function obtenerDeviceIdLocal() {
+    const KEY = "wedding_device_id";
+    try {
+        let id = localStorage.getItem(KEY);
+        if (!id) {
+            if (window.crypto && typeof window.crypto.randomUUID === "function") {
+                id = "dev_" + window.crypto.randomUUID();
+            } else {
+                id = "dev_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+            }
+            localStorage.setItem(KEY, id);
+        }
+        return id;
+    } catch (e) {
+        return "";
+    }
+}
+
+function obtenerConteoEnviosPreviosDispositivo() {
+    try {
+        const raw = parseInt(localStorage.getItem("wedding_rsvp_count") || "0", 10);
+        if (Number.isFinite(raw) && raw > 0) return raw;
+        return localStorage.getItem("wedding_rsvp_status") === "confirmed" ? 1 : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function formatearFechaHoraCorta(ts) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num <= 0) return "";
+    try {
+        return new Date(num).toLocaleString("es-ES", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit"
+        });
+    } catch (e) {
+        return "";
+    }
+}
+
 const rsvpLoadingOverlay = document.getElementById("rsvp-loading-overlay");
 const rsvpLoadingIcon = document.getElementById("rsvp-loading-icon");
 const rsvpLoadingTitle = document.getElementById("rsvp-loading-title");
@@ -1021,92 +1065,35 @@ if (rsvpForm) {
             "Por favor, espera unos segundos mientras guardamos tus datos."
         );
 
-        const isModificacion = localStorage.getItem("wedding_rsvp_status") === "confirmed";
-        const existingDocId = localStorage.getItem("wedding_rsvp_doc_id");
+        const enviosPrevios = obtenerConteoEnviosPreviosDispositivo();
+        const numeroEnvioDispositivo = enviosPrevios + 1;
+        const deviceId = obtenerDeviceIdLocal();
 
         try {
             const { db, reservasCollection } = await obtenerFirestore();
 
-            // 1. Guardar en Firebase Firestore (colección "reservas")
-            let savedDocId = existingDocId || "";
-            if (isModificacion && existingDocId) {
-                try {
-                    const prevRef = doc(db, reservasCollection, existingDocId);
-                    const prevSnap = await getDoc(prevRef);
-                    if (prevSnap.exists()) {
-                        const prevData = prevSnap.data() || {};
-                        const prevInvitados = Array.isArray(prevData.invitados) ? prevData.invitados : [];
-                        const prevMesaFallback = String(prevData.mesa || "").trim();
+            // 1. Guardar SIEMPRE como nueva reserva en Firebase Firestore (nunca reemplaza la anterior)
+            reservaData.createdAt = Date.now();
+            reservaData.deviceId = deviceId;
+            reservaData.numeroEnvioDispositivo = numeroEnvioDispositivo;
+            reservaData.eliminada = false;
 
-                        if (reservaData.asiste) {
-                            const usadosPrev = new Set();
-                            reservaData.invitados = reservaData.invitados.map((inv, idx) => {
-                                const normNuevo = normalizarNombrePersona(inv.nombre);
-                                let matchIdx = prevInvitados.findIndex(
-                                    (p, pIdx) => !usadosPrev.has(pIdx) && normalizarNombrePersona(p.nombre) === normNuevo
-                                );
-                                if (matchIdx === -1 && prevInvitados[idx] && !usadosPrev.has(idx)) {
-                                    matchIdx = idx;
-                                }
-                                if (matchIdx !== -1) {
-                                    usadosPrev.add(matchIdx);
-                                    const prevInv = prevInvitados[matchIdx];
-                                    const mesaHeredada = prevInv.mesa !== undefined ? prevInv.mesa : prevMesaFallback;
-                                    if (mesaHeredada) {
-                                        return {
-                                            ...inv,
-                                            mesa: mesaHeredada,
-                                            mesaId: prevInv.mesaId || "",
-                                            aliasMesa: prevInv.aliasMesa || ""
-                                        };
-                                    }
-                                }
-                                return inv;
-                            });
-                            reservaData.mesa = resumirMesasDeInvitados(reservaData.invitados);
-                            reservaData.noAsistenMesas = [];
-                        } else {
-                            // Si el invitado cambia de "Sí asisten" a "No asisten", conservar sus mesas previas
-                            // para que en el organizador de mesas aparezcan automáticamente como NO ASISTE.
-                            const prevConMesa = prevInvitados
-                                .map(p => ({
-                                    nombre: p.nombre || "",
-                                    mesa: p.mesa !== undefined ? p.mesa : prevMesaFallback,
-                                    mesaId: p.mesaId || ""
-                                }))
-                                .filter(p => p.mesa);
-                            if (prevConMesa.length > 0) {
-                                reservaData.noAsistenMesas = prevConMesa;
-                                reservaData.mesa = resumirMesasDeInvitados(prevConMesa);
-                            } else if (Array.isArray(prevData.noAsistenMesas) && prevData.noAsistenMesas.length > 0) {
-                                reservaData.noAsistenMesas = prevData.noAsistenMesas;
-                            }
-                        }
-                    }
-
-                    await updateDoc(prevRef, reservaData);
-                } catch (updateErr) {
-                    // Si el documento fue eliminado por las organizadoras, creamos uno nuevo
-                    reservaData.createdAt = Date.now();
-                    const newDoc = await addDoc(collection(db, reservasCollection), reservaData);
-                    savedDocId = newDoc.id;
-                    localStorage.setItem("wedding_rsvp_doc_id", newDoc.id);
-                }
-            } else {
-                reservaData.createdAt = Date.now();
-                const docRef = await addDoc(collection(db, reservasCollection), reservaData);
-                savedDocId = docRef.id;
-                localStorage.setItem("wedding_rsvp_doc_id", docRef.id);
-            }
+            const docRef = await addDoc(collection(db, reservasCollection), reservaData);
+            const savedDocId = docRef.id;
+            localStorage.setItem("wedding_rsvp_doc_id", docRef.id);
 
             // 2. Enviar en paralelo espejo a Google Sheets (respaldo + bot Telegram)
-            await enviarEspejoGoogleSheets(reservaData, isModificacion ? "[MODIFICACIÓN]" : "", {
-                accion: isModificacion ? "actualizar" : "crear",
+            const tagSheets = numeroEnvioDispositivo >= 2
+                ? `[${numeroEnvioDispositivo}.ª RESERVA MISMO DISP.]`
+                : "";
+            await enviarEspejoGoogleSheets(reservaData, tagSheets, {
+                accion: "crear",
                 id: savedDocId
             });
 
-            // 3. Guardar en localStorage para recordar en el navegador del invitado
+            // 3. Guardar en localStorage el conteo de envíos del dispositivo (sin borrar reservas previas)
             localStorage.setItem("wedding_rsvp_status", "confirmed");
+            localStorage.setItem("wedding_rsvp_count", String(numeroEnvioDispositivo));
             localStorage.setItem("wedding_rsvp_data", JSON.stringify(Object.fromEntries(formData.entries())));
 
             // Evitar parpadeo brusco si el envío termina demasiado rápido
@@ -1166,6 +1153,7 @@ if (rsvpForm) {
 function loadSavedRsvpData() {
     const savedStatus = localStorage.getItem("wedding_rsvp_status");
     if (savedStatus === "confirmed") {
+        const countPrev = obtenerConteoEnviosPreviosDispositivo();
         const formMessage = document.getElementById("form-message");
         if (formMessage) {
             formMessage.style.display = "block";
@@ -1173,7 +1161,9 @@ function loadSavedRsvpData() {
             formMessage.style.backgroundColor = "rgba(255, 255, 255, 0.6)";
             formMessage.style.padding = "12px";
             formMessage.style.borderRadius = "10px";
-            formMessage.innerHTML = "Ya enviaste tu confirmación anteriormente. Si envías el formulario de nuevo, actualizaremos tus datos.";
+            formMessage.innerHTML = countPrev > 1
+                ? `Ya se han enviado ${countPrev} confirmaciones desde este dispositivo. Si envías otra, se registrará como una nueva reserva (no se borran las anteriores).`
+                : "Ya enviaste tu confirmación anteriormente desde este dispositivo. Si envías el formulario de nuevo (por ejemplo, para otra persona), se guardará como una nueva reserva sin borrar la anterior.";
         }
 
         try {
@@ -1253,13 +1243,23 @@ const btnCerrarDetalle = document.getElementById("btn-cerrar-detalle");
 const detalleHeader = document.getElementById("detalle-header");
 const detalleBody = document.getElementById("detalle-body");
 
-// Pestañas de Vistas (Reservas vs Organizador de Mesas)
+// Pestañas de Vistas (Reservas vs Organizador de Mesas vs Eliminadas)
 const tabVistaReservas = document.getElementById("tab-vista-reservas");
 const tabVistaMesas = document.getElementById("tab-vista-mesas");
+const tabVistaEliminadas = document.getElementById("tab-vista-eliminadas");
 const vistaReservasPanel = document.getElementById("vista-reservas");
 const vistaMesasPanel = document.getElementById("vista-mesas");
+const vistaEliminadasPanel = document.getElementById("vista-eliminadas");
 const tabCountReservas = document.getElementById("tab-count-reservas");
 const tabCountSinMesa = document.getElementById("tab-count-sin-mesa");
+const tabCountEliminadas = document.getElementById("tab-count-eliminadas");
+
+// Elementos de Filtro por Dispositivo y Vista de Eliminadas
+const filtroDispositivoBanner = document.getElementById("filtro-dispositivo-banner");
+const filtroDispositivoBannerText = document.getElementById("filtro-dispositivo-banner-text");
+const btnLimpiarFiltroDispositivo = document.getElementById("btn-limpiar-filtro-dispositivo");
+const eliminadasCards = document.getElementById("eliminadas-cards");
+const eliminadasResultsCount = document.getElementById("eliminadas-results-count");
 
 // Modal de Gestión Manual / Edición
 const btnNuevaReservaManual = document.getElementById("btn-nueva-reserva-manual");
@@ -1329,8 +1329,11 @@ const ADMIN_SESSION_KEY = "wedding_admin_session_active";
 
 // Estado en memoria del Panel Privado
 let todasLasReservas = [];
+let reservasEliminadas = [];
+let infoDispositivosMap = new Map();
 let filtroActivo = "todos";
 let filtroMesaActivo = "";
+let filtroDeviceIdActivo = "";
 let textoBusqueda = "";
 let vistaActivaPanel = "reservas";
 let filtroVistaMesas = "todas";
@@ -1481,9 +1484,13 @@ function cerrarPanelPrivado() {
     document.body.style.overflow = "";
 }
 
-/** Cambia entre la pestaña de Reservas y la pestaña de Distribución de Mesas */
+/** Cambia entre la pestaña de Reservas, Distribución de Mesas y Eliminadas */
 function cambiarVistaPanel(vista) {
-    vistaActivaPanel = vista === "mesas" ? "mesas" : "reservas";
+    if (vista === "mesas" || vista === "eliminadas") {
+        vistaActivaPanel = vista;
+    } else {
+        vistaActivaPanel = "reservas";
+    }
 
     if (tabVistaReservas) {
         const esRes = vistaActivaPanel === "reservas";
@@ -1495,11 +1502,19 @@ function cambiarVistaPanel(vista) {
         tabVistaMesas.classList.toggle("active", esMesas);
         tabVistaMesas.setAttribute("aria-selected", esMesas ? "true" : "false");
     }
+    if (tabVistaEliminadas) {
+        const esElim = vistaActivaPanel === "eliminadas";
+        tabVistaEliminadas.classList.toggle("active", esElim);
+        tabVistaEliminadas.setAttribute("aria-selected", esElim ? "true" : "false");
+    }
     if (vistaReservasPanel) {
         vistaReservasPanel.style.display = vistaActivaPanel === "reservas" ? "flex" : "none";
     }
     if (vistaMesasPanel) {
         vistaMesasPanel.style.display = vistaActivaPanel === "mesas" ? "flex" : "none";
+    }
+    if (vistaEliminadasPanel) {
+        vistaEliminadasPanel.style.display = vistaActivaPanel === "eliminadas" ? "flex" : "none";
     }
     if (panelPrivado) {
         panelPrivado.scrollTop = 0;
@@ -1679,6 +1694,10 @@ function normalizarReserva(id, data) {
         cancion,
         origen: data.origen || "web",
         fecha: data.fecha || "",
+        deviceId: String(data.deviceId || "").trim(),
+        numeroEnvioDispositivo: Math.max(0, parseInt(data.numeroEnvioDispositivo, 10) || 0),
+        eliminada: Boolean(data.eliminada),
+        eliminadaAt: Number(data.eliminadaAt) || 0,
         createdAt: data.createdAt || data.updatedAt || 0,
         updatedAt: data.updatedAt || data.createdAt || 0,
         adultosCount,
@@ -1935,13 +1954,68 @@ function obtenerNombreMesaEfectiva(reserva, idx, inv) {
 }
 
 /**
- * Recalcula la distribución de mesas y refresca contadores, tarjetas de reservas y vista visual de mesas.
+ * Calcula qué reservas activas provienen del mismo dispositivo y su orden cronológico (1.ª, 2.ª, 3.ª…).
+ */
+function calcularInfoDispositivos(reservasActivas) {
+    const mapa = new Map();
+    const grupos = new Map();
+
+    reservasActivas.forEach(r => {
+        if (!r.deviceId) return;
+        if (!grupos.has(r.deviceId)) {
+            grupos.set(r.deviceId, []);
+        }
+        grupos.get(r.deviceId).push(r);
+    });
+
+    grupos.forEach((lista) => {
+        lista.sort((a, b) =>
+            ((a.createdAt || 0) - (b.createdAt || 0)) ||
+            String(a.id).localeCompare(String(b.id))
+        );
+        const total = lista.length;
+        lista.forEach((r, idx) => {
+            const orden = idx + 1;
+            const esFallbackPrevio = total === 1 && r.numeroEnvioDispositivo >= 2;
+            mapa.set(r.id, {
+                deviceId: r.deviceId,
+                orden: esFallbackPrevio ? r.numeroEnvioDispositivo : orden,
+                total,
+                esFallbackPrevio,
+                esMultiple: total >= 2 || esFallbackPrevio,
+                esSegundaOMas: orden >= 2 || esFallbackPrevio
+            });
+        });
+    });
+
+    // Fallback para reservas sin deviceId pero con numeroEnvioDispositivo >= 2
+    reservasActivas.forEach(r => {
+        if (mapa.has(r.id)) return;
+        if (r.numeroEnvioDispositivo >= 2) {
+            mapa.set(r.id, {
+                deviceId: "",
+                orden: r.numeroEnvioDispositivo,
+                total: 1,
+                esFallbackPrevio: true,
+                esMultiple: true,
+                esSegundaOMas: true
+            });
+        }
+    });
+
+    return mapa;
+}
+
+/**
+ * Recalcula la distribución de mesas y refresca contadores, tarjetas de reservas, vista de mesas y papelera.
  */
 function recalcularYActualizarTodo() {
+    infoDispositivosMap = calcularInfoDispositivos(todasLasReservas);
     distribucionActual = calcularDistribucionMesas(todasLasMesas, todasLasReservas);
     actualizarContadoresGlobales(todasLasReservas);
     aplicarFiltrosYRenderizar();
     renderizarVistaMesas();
+    renderizarVistaEliminadas();
 }
 
 /**
@@ -1973,15 +2047,24 @@ async function iniciarEscuchaReservas() {
             if (syncDot) syncDot.className = "sync-dot online";
             if (syncText) syncText.textContent = "Sincronizado en tiempo real con Firestore";
 
-            const lista = [];
+            const activas = [];
+            const eliminadas = [];
             snapshot.forEach(docSnap => {
-                lista.push(normalizarReserva(docSnap.id, docSnap.data()));
+                const reservaNorm = normalizarReserva(docSnap.id, docSnap.data());
+                if (reservaNorm.eliminada) {
+                    eliminadas.push(reservaNorm);
+                } else {
+                    activas.push(reservaNorm);
+                }
             });
 
-            // Ordenar de más reciente a más antigua
-            lista.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            // Ordenar activas de más reciente a más antigua
+            activas.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            // Ordenar eliminadas por fecha de eliminación más reciente
+            eliminadas.sort((a, b) => ((b.eliminadaAt || b.updatedAt || 0) - (a.eliminadaAt || a.updatedAt || 0)));
 
-            todasLasReservas = lista;
+            todasLasReservas = activas;
+            reservasEliminadas = eliminadas;
             recalcularYActualizarTodo();
         }, (error) => {
             console.error("Error en onSnapshot de Firestore:", error);
@@ -2052,8 +2135,13 @@ function actualizarContadoresGlobales(reservas) {
     let countReservasNinos = 0;
     let countReservasAlergia = 0;
     let countReservasBus = 0;
+    let countReservasMismoDisp = 0;
 
     reservas.forEach(r => {
+        const devInfo = infoDispositivosMap.get(r.id);
+        if (devInfo && devInfo.esMultiple) {
+            countReservasMismoDisp++;
+        }
         if (r.asiste) {
             countReservasAsisten++;
             totalAsisten += r.numero_invitados;
@@ -2103,10 +2191,15 @@ function actualizarContadoresGlobales(reservas) {
     setNum("pill-count-ninos", countReservasNinos);
     setNum("pill-count-alergia", countReservasAlergia);
     setNum("pill-count-bus", countReservasBus);
+    setNum("pill-count-mismo-dispositivo", countReservasMismoDisp);
 
     // Actualizar contadores de las pestañas superiores
     if (tabCountReservas) {
         tabCountReservas.textContent = String(reservas.length);
+    }
+    if (tabCountEliminadas) {
+        tabCountEliminadas.textContent = String(reservasEliminadas.length);
+        tabCountEliminadas.classList.toggle("is-empty", reservasEliminadas.length === 0);
     }
     const sinMesaTotal = distribucionActual ? distribucionActual.totales.totalSinMesa : 0;
     if (tabCountSinMesa) {
@@ -2207,12 +2300,17 @@ function aplicarFiltrosYRenderizar() {
     const filtroMesaNorm = normalizarNombrePersona(filtroMesaActivo);
 
     const filtradas = todasLasReservas.filter(r => {
+        if (filtroDeviceIdActivo && r.deviceId !== filtroDeviceIdActivo) return false;
         if (filtroActivo === "asisten" && !r.asiste) return false;
         if (filtroActivo === "no-asisten" && r.asiste) return false;
         if (filtroActivo === "adultos" && (!r.asiste || !r.tieneAdultosGrupo)) return false;
         if (filtroActivo === "ninos" && (!r.asiste || !r.tieneNinosGrupo)) return false;
         if (filtroActivo === "alergia" && (!r.asiste || !r.tieneAlergiaGrupo)) return false;
         if (filtroActivo === "bus" && (!r.asiste || !r.tieneBusGrupo)) return false;
+        if (filtroActivo === "mismo-dispositivo") {
+            const devInfo = infoDispositivosMap.get(r.id);
+            if (!devInfo || !devInfo.esMultiple) return false;
+        }
 
         const infoMesas = obtenerEstadoMesasDeReserva(r);
         if (filtroMesaActivo === "__SIN_MESA__") {
@@ -2237,10 +2335,21 @@ function aplicarFiltrosYRenderizar() {
         return true;
     });
 
+    if (filtroDispositivoBanner) {
+        if (filtroDeviceIdActivo) {
+            filtroDispositivoBanner.style.display = "flex";
+            if (filtroDispositivoBannerText) {
+                filtroDispositivoBannerText.textContent = `Mostrando ${filtradas.length} reservas enviadas desde el mismo dispositivo`;
+            }
+        } else {
+            filtroDispositivoBanner.style.display = "none";
+        }
+    }
+
     if (resultsCountEl) {
         if (todasLasReservas.length === 0) {
             resultsCountEl.textContent = "Aún no hay reservas registradas en Firestore.";
-        } else if (filtradas.length === todasLasReservas.length && !queryNorm && filtroActivo === "todos" && !filtroMesaActivo) {
+        } else if (filtradas.length === todasLasReservas.length && !queryNorm && filtroActivo === "todos" && !filtroMesaActivo && !filtroDeviceIdActivo) {
             resultsCountEl.textContent = `Mostrando todas las reservas (${todasLasReservas.length})`;
         } else {
             const personasFiltradas = filtradas.reduce((acc, item) => acc + (item.asiste ? item.numero_invitados : 0), 0);
@@ -2275,7 +2384,9 @@ function renderizarTarjetasReservas(reservas) {
 
     reservas.forEach(r => {
         const card = document.createElement("div");
-        card.className = `app-reserva-card fade-in ${r.asiste ? "status-asiste" : "status-no-asiste"}`;
+        const devInfo = infoDispositivosMap.get(r.id) || null;
+        const tieneAvisoDispositivo = Boolean(devInfo && devInfo.esSegundaOMas);
+        card.className = `app-reserva-card fade-in ${r.asiste ? "status-asiste" : "status-no-asiste"}${tieneAvisoDispositivo ? " has-device-warning" : ""}`;
 
         const infoMesas = obtenerEstadoMesasDeReserva(r);
 
@@ -2386,6 +2497,49 @@ function renderizarTarjetasReservas(reservas) {
             ? `<span class="app-origin-badge manual" title="Creada manualmente por organizadoras"><i class="ph ph-phone-outgoing"></i> Manual</span>`
             : `<span class="app-origin-badge web" title="Confirmada desde la web"><i class="ph ph-globe"></i> Web</span>`;
 
+        let deviceBadge = "";
+        let deviceAlertHtml = "";
+        if (devInfo && devInfo.esSegundaOMas) {
+            deviceBadge = `
+                <span class="app-device-badge warning" title="Advertencia: reserva n.º ${devInfo.orden} enviada desde el mismo dispositivo">
+                    <i class="ph-fill ph-warning"></i> ${devInfo.orden}.ª del mismo dispositivo
+                </span>
+            `;
+            const textoAlerta = devInfo.esFallbackPrevio
+                ? `<strong>Atención:</strong> esta es la <strong>${devInfo.orden}.ª reserva</strong> enviada desde ese mismo dispositivo. Revisa si es duplicada o de otra persona.`
+                : `<strong>Atención:</strong> esta es la <strong>${devInfo.orden}.ª reserva</strong> enviada desde el mismo dispositivo (${devInfo.total} activas en total). Revisa si es duplicada o de otra persona.`;
+            deviceAlertHtml = `
+                <div class="app-device-alert-box">
+                    <div class="app-device-alert-content">
+                        <i class="ph-fill ph-warning"></i>
+                        <span>${textoAlerta}</span>
+                    </div>
+                    ${devInfo.deviceId && devInfo.total >= 2 ? `
+                        <button type="button" class="app-device-alert-link" data-filter-device="${escaparAtributo(devInfo.deviceId)}">
+                            Ver las ${devInfo.total}
+                        </button>
+                    ` : ""}
+                </div>
+            `;
+        } else if (devInfo && devInfo.esMultiple && devInfo.total >= 2) {
+            deviceBadge = `
+                <span class="app-device-badge info" title="Este dispositivo envió ${devInfo.total} reservas activas">
+                    <i class="ph ph-devices"></i> 1.ª de ${devInfo.total} (mismo disp.)
+                </span>
+            `;
+            deviceAlertHtml = `
+                <div class="app-device-alert-box is-first">
+                    <div class="app-device-alert-content">
+                        <i class="ph ph-devices"></i>
+                        <span>Desde este dispositivo se han enviado <strong>${devInfo.total} reservas activas</strong> (esta es la 1.ª).</span>
+                    </div>
+                    <button type="button" class="app-device-alert-link" data-filter-device="${escaparAtributo(devInfo.deviceId)}">
+                        Ver las ${devInfo.total}
+                    </button>
+                </div>
+            `;
+        }
+
         card.innerHTML = `
             <div class="app-card-top">
                 <div class="app-card-badges">
@@ -2395,6 +2549,7 @@ function renderizarTarjetasReservas(reservas) {
                     </span>
                     ${mesaBadge}
                     ${origenBadge}
+                    ${deviceBadge}
                 </div>
                 <span class="app-card-date">${escaparHTML(r.fecha || "")}</span>
             </div>
@@ -2403,6 +2558,7 @@ function renderizarTarjetasReservas(reservas) {
                 <h3 class="app-card-main-title">${escaparHTML(r.nombres)}</h3>
             </div>
 
+            ${deviceAlertHtml}
             ${invitadosMiniHtml}
             ${contactoHtml}
             ${observacionesHtml}
@@ -2416,11 +2572,30 @@ function renderizarTarjetasReservas(reservas) {
                 <button type="button" class="app-card-btn btn-editar" title="Editar invitados, mesas individuales, menús, alergias o bus">
                     <i class="ph ph-pencil-simple"></i> Editar / Mesas
                 </button>
-                <button type="button" class="app-card-btn btn-eliminar" title="Eliminar reserva de Firestore y Excel">
+                <button type="button" class="app-card-btn btn-eliminar" title="Mover reserva a la sección Eliminadas (se puede recuperar)">
                     <i class="ph ph-trash"></i> Eliminar
                 </button>
             </div>
         `;
+
+        card.querySelectorAll(".app-device-alert-link").forEach(btn => {
+            btn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const targetDev = btn.getAttribute("data-filter-device") || "";
+                if (!targetDev) return;
+                filtroDeviceIdActivo = targetDev;
+                filtroActivo = "todos";
+                if (filtrosContainer) {
+                    filtrosContainer.querySelectorAll(".app-filter-pill").forEach(b => {
+                        b.classList.toggle("active", b.getAttribute("data-filter") === "todos");
+                    });
+                }
+                aplicarFiltrosYRenderizar();
+                if (filtroDispositivoBanner) {
+                    filtroDispositivoBanner.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
+            });
+        });
 
         card.querySelectorAll(".chip-link").forEach(link => {
             link.addEventListener("click", (e) => e.stopPropagation());
@@ -2756,6 +2931,9 @@ function solicitarConfirmacionEliminar(reserva, opcionesCustom = null) {
     const htmlTexto = opcionesCustom && opcionesCustom.htmlTexto
         ? opcionesCustom.htmlTexto
         : `Vas a eliminar definitivamente la reserva de <strong>${escaparHTML(reserva.nombres)}</strong> tanto del panel (Firestore) como del Excel de Google Sheets.`;
+    const botonTexto = opcionesCustom && opcionesCustom.botonTexto
+        ? opcionesCustom.botonTexto
+        : "Sí, eliminar";
 
     if (!modalConfirmarEliminar) {
         return Promise.resolve(window.confirm(titulo));
@@ -2766,6 +2944,9 @@ function solicitarConfirmacionEliminar(reserva, opcionesCustom = null) {
     }
     if (confirmarEliminarTexto) {
         confirmarEliminarTexto.innerHTML = htmlTexto;
+    }
+    if (btnAceptarEliminar) {
+        btnAceptarEliminar.innerHTML = `<i class="ph ph-trash"></i> ${escaparHTML(botonTexto)}`;
     }
     modalConfirmarEliminar.classList.add("activo");
 
@@ -2786,22 +2967,194 @@ function cerrarModalConfirmarEliminar(resultado = false) {
 }
 
 /**
- * Elimina una reserva de Firestore y de Google Sheets previa confirmación.
+ * Mueve una reserva a la sección "Eliminadas" (solo las novias pueden hacerlo y se puede recuperar).
+ * El respaldo en Excel de Google Sheets se conserva intacto.
  */
 async function confirmarYEliminarReserva(reserva) {
-    const confirmado = await solicitarConfirmacionEliminar(reserva);
+    const confirmado = await solicitarConfirmacionEliminar(reserva, {
+        titulo: "¿Mover a Eliminadas?",
+        htmlTexto: `La reserva de <strong>${escaparHTML(reserva.nombres)}</strong> dejará de contar en el panel y en las mesas, pero se guardará en la pestaña <strong>Eliminadas</strong> para que podáis recuperarla cuando queráis. El Excel se conserva intacto.`,
+        botonTexto: "Mover a Eliminadas"
+    });
+    if (!confirmado) return;
+
+    try {
+        const { db, reservasCollection } = await obtenerFirestore();
+        await updateDoc(doc(db, reservasCollection, reserva.id), {
+            eliminada: true,
+            eliminadaAt: Date.now(),
+            updatedAt: Date.now()
+        });
+        cerrarModalDetalle();
+        mostrarToast(`Reserva de ${reserva.nombres} movida a Eliminadas (recuperable)`, "info");
+    } catch (error) {
+        console.error("Error al mover reserva a Eliminadas:", error);
+        mostrarToast("No se pudo mover la reserva a Eliminadas.", "error");
+    }
+}
+
+/**
+ * Recupera una reserva desde la sección "Eliminadas" y la devuelve a la lista activa.
+ */
+async function recuperarReservaEliminada(reserva) {
+    try {
+        const { db, reservasCollection } = await obtenerFirestore();
+        await updateDoc(doc(db, reservasCollection, reserva.id), {
+            eliminada: false,
+            eliminadaAt: null,
+            updatedAt: Date.now()
+        });
+        cerrarModalDetalle();
+        mostrarToast(`Reserva de ${reserva.nombres} recuperada correctamente`, "success");
+    } catch (error) {
+        console.error("Error al recuperar reserva:", error);
+        mostrarToast("No se pudo recuperar la reserva.", "error");
+    }
+}
+
+/**
+ * Elimina definitivamente una reserva que ya estaba en "Eliminadas" (de Firestore y Excel).
+ */
+async function confirmarYEliminarDefinitivamente(reserva) {
+    const confirmado = await solicitarConfirmacionEliminar(reserva, {
+        titulo: "¿Eliminar definitivamente?",
+        htmlTexto: `Vas a borrar para siempre la reserva de <strong>${escaparHTML(reserva.nombres)}</strong> tanto de Firestore como del Excel de Google Sheets. Esta acción no se puede deshacer.`,
+        botonTexto: "Sí, borrar para siempre"
+    });
     if (!confirmado) return;
 
     try {
         const { db, reservasCollection } = await obtenerFirestore();
         await deleteDoc(doc(db, reservasCollection, reserva.id));
         cerrarModalDetalle();
-        mostrarToast(`Reserva de ${reserva.nombres} eliminada`, "info");
+        mostrarToast(`Reserva de ${reserva.nombres} eliminada definitivamente`, "info");
         await eliminarDeGoogleSheets(reserva);
     } catch (error) {
-        console.error("Error al eliminar reserva de Firestore:", error);
-        mostrarToast("No se pudo eliminar la reserva de Firestore.", "error");
+        console.error("Error al eliminar definitivamente la reserva:", error);
+        mostrarToast("No se pudo eliminar definitivamente la reserva.", "error");
     }
+}
+
+/**
+ * Renderiza la pestaña de "Eliminadas" (papelera recuperable exclusiva de las novias).
+ */
+function renderizarVistaEliminadas() {
+    if (!eliminadasCards) return;
+
+    if (eliminadasResultsCount) {
+        const n = reservasEliminadas.length;
+        eliminadasResultsCount.textContent = n === 0
+            ? "No hay reservas eliminadas"
+            : `${n} reserva${n === 1 ? "" : "s"} eliminada${n === 1 ? "" : "s"}`;
+    }
+
+    eliminadasCards.innerHTML = "";
+
+    if (reservasEliminadas.length === 0) {
+        eliminadasCards.innerHTML = `
+            <div class="app-empty-state">
+                <div class="app-empty-icon">
+                    <i class="ph ph-trash"></i>
+                </div>
+                <h3>La papelera está vacía</h3>
+                <p>Cuando eliminéis una reserva desde el panel aparecerá aquí para que podáis recuperarla en cualquier momento.</p>
+            </div>`;
+        return;
+    }
+
+    reservasEliminadas.forEach(r => {
+        const card = document.createElement("div");
+        card.className = "app-reserva-card fade-in status-eliminada";
+
+        const fechaElim = formatearFechaHoraCorta(r.eliminadaAt);
+        const infoMesas = obtenerEstadoMesasDeReserva(r);
+
+        let invitadosMiniHtml = "";
+        if (r.asiste && r.invitados.length > 0) {
+            invitadosMiniHtml = `
+                <div class="app-card-guests-list">
+                    ${r.invitados.map((inv, idx) => {
+                        const esNino = /ni[ñn]o|beb|infant/i.test(inv.menu || "");
+                        const hayAlergia = Boolean(inv.tieneAlergia) && !/^(ninguna?|no|—|-|)$/i.test(inv.alergia || "");
+                        const usaBus = /^s[íi]/i.test(inv.bus || "");
+                        const mesaInv = String((inv && inv.mesa) || "").trim();
+                        return `
+                        <div class="app-card-guest-item">
+                            <span class="app-card-guest-name">${escaparHTML(inv.nombre || "Invitado")}</span>
+                            <div class="app-card-guest-tags">
+                                ${mesaInv ? `<span class="mini-tag tag-mesa"><i class="ph ph-armchair"></i> ${escaparHTML(mesaInv)}</span>` : ""}
+                                <span class="mini-tag ${esNino ? "tag-nino" : "tag-adulto"}">${esNino ? "👶 Niño" : "🍽️ Adulto"}</span>
+                                ${hayAlergia ? `<span class="mini-tag tag-alergia">⚠️ ${escaparHTML(inv.alergia)}</span>` : ""}
+                                <span class="mini-tag ${usaBus ? "tag-bus" : "tag-nobus"}">${usaBus ? "🚌 Bus" : "🚗 Propio"}</span>
+                            </div>
+                        </div>`;
+                    }).join("")}
+                </div>
+            `;
+        } else if (!r.asiste) {
+            invitadosMiniHtml = `
+                <div class="app-card-no-asiste-box">
+                    <i class="ph ph-smiley-sad"></i> Habían indicado que no podrían asistir.
+                </div>
+            `;
+        }
+
+        const mesaResumenBadge = infoMesas.mesasUnicas.length > 0
+            ? `<span class="app-mesa-badge"><i class="ph ph-armchair"></i> ${escaparHTML(infoMesas.mesasUnicas.join(", "))}</span>`
+            : "";
+
+        card.innerHTML = `
+            <div class="app-card-top">
+                <div class="app-card-badges">
+                    <span class="app-deleted-badge">
+                        <i class="ph ph-trash"></i> Eliminada
+                    </span>
+                    <span class="reserva-card-badge ${r.asiste ? "asiste" : "no-asiste"}">
+                        ${r.asiste ? `Asistía (${r.numero_invitados})` : "No asistía"}
+                    </span>
+                    ${mesaResumenBadge}
+                </div>
+                <span class="app-card-date">${escaparHTML(r.fecha || "")}</span>
+            </div>
+
+            <div class="app-card-title-row">
+                <h3 class="app-card-main-title">${escaparHTML(r.nombres)}</h3>
+            </div>
+
+            ${fechaElim ? `<div class="app-deleted-meta"><i class="ph ph-clock"></i> Eliminada el ${escaparHTML(fechaElim)}</div>` : ""}
+            ${invitadosMiniHtml}
+            ${r.observaciones ? `<div class="app-card-note guest-note"><i class="ph ph-chat-circle-text"></i><span>${escaparHTML(r.observaciones)}</span></div>` : ""}
+            ${r.notasInternas ? `<div class="app-card-note internal-note"><i class="ph ph-note-pencil"></i><span><strong>Nota interna:</strong> ${escaparHTML(r.notasInternas)}</span></div>` : ""}
+
+            <div class="app-card-actions">
+                <button type="button" class="app-card-btn btn-recuperar" title="Devolver esta reserva a la lista activa">
+                    <i class="ph ph-arrow-counter-clockwise"></i> Recuperar
+                </button>
+                <button type="button" class="app-card-btn btn-ver" title="Ver detalles completos">
+                    <i class="ph ph-eye"></i> Detalle
+                </button>
+                <button type="button" class="app-card-btn btn-eliminar-def" title="Borrar permanentemente de Firestore y Excel">
+                    <i class="ph ph-trash"></i> Borrar def.
+                </button>
+            </div>
+        `;
+
+        card.querySelector(".btn-recuperar").addEventListener("click", (e) => {
+            e.stopPropagation();
+            recuperarReservaEliminada(r);
+        });
+        card.querySelector(".btn-ver").addEventListener("click", (e) => {
+            e.stopPropagation();
+            abrirModalDetalle(r);
+        });
+        card.querySelector(".btn-eliminar-def").addEventListener("click", (e) => {
+            e.stopPropagation();
+            confirmarYEliminarDefinitivamente(r);
+        });
+        card.addEventListener("click", () => abrirModalDetalle(r));
+
+        eliminadasCards.appendChild(card);
+    });
 }
 
 /**
@@ -2951,20 +3304,34 @@ function abrirModalDetalle(reserva) {
         ? reserva.invitados.map(i => i.nombre)
         : [reserva.nombres];
     const infoMesas = obtenerEstadoMesasDeReserva(reserva);
+    const devInfo = !reserva.eliminada ? (infoDispositivosMap.get(reserva.id) || null) : null;
+    const fechaElim = reserva.eliminada ? formatearFechaHoraCorta(reserva.eliminadaAt) : "";
 
     detalleHeader.innerHTML = `
         <div class="detalle-header-top-row">
-            <span class="reserva-card-badge ${asiste ? "asiste" : "no-asiste"}">
-                <i class="ph ph-${asiste ? "check-circle" : "x-circle"}"></i>
-                ${asiste ? `Confirmado (${reserva.numero_invitados} asistente${reserva.numero_invitados === 1 ? "" : "s"})` : "No asiste"}
-            </span>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                ${reserva.eliminada ? `<span class="app-deleted-badge"><i class="ph ph-trash"></i> Eliminada</span>` : ""}
+                <span class="reserva-card-badge ${asiste ? "asiste" : "no-asiste"}">
+                    <i class="ph ph-${asiste ? "check-circle" : "x-circle"}"></i>
+                    ${asiste ? `Confirmado (${reserva.numero_invitados} asistente${reserva.numero_invitados === 1 ? "" : "s"})` : "No asiste"}
+                </span>
+            </div>
             <div class="detalle-crud-actions">
-                <button type="button" class="app-btn app-btn-secondary btn-sm" id="btn-detalle-editar">
-                    <i class="ph ph-pencil-simple"></i> Editar datos / mesas
-                </button>
-                <button type="button" class="app-btn app-btn-danger btn-sm" id="btn-detalle-eliminar">
-                    <i class="ph ph-trash"></i> Eliminar
-                </button>
+                ${reserva.eliminada ? `
+                    <button type="button" class="app-btn app-btn-restore btn-sm" id="btn-detalle-recuperar">
+                        <i class="ph ph-arrow-counter-clockwise"></i> Recuperar reserva
+                    </button>
+                    <button type="button" class="app-btn app-btn-danger btn-sm" id="btn-detalle-eliminar-def">
+                        <i class="ph ph-trash"></i> Eliminar def.
+                    </button>
+                ` : `
+                    <button type="button" class="app-btn app-btn-secondary btn-sm" id="btn-detalle-editar">
+                        <i class="ph ph-pencil-simple"></i> Editar datos / mesas
+                    </button>
+                    <button type="button" class="app-btn app-btn-danger btn-sm" id="btn-detalle-eliminar">
+                        <i class="ph ph-trash"></i> Eliminar
+                    </button>
+                `}
             </div>
         </div>
         <div class="detalle-header-names">
@@ -2974,8 +3341,12 @@ function abrirModalDetalle(reserva) {
 
     const btnDetEditar = document.getElementById("btn-detalle-editar");
     const btnDetEliminar = document.getElementById("btn-detalle-eliminar");
+    const btnDetRecuperar = document.getElementById("btn-detalle-recuperar");
+    const btnDetEliminarDef = document.getElementById("btn-detalle-eliminar-def");
     if (btnDetEditar) btnDetEditar.addEventListener("click", () => abrirModalEdicion(reserva));
     if (btnDetEliminar) btnDetEliminar.addEventListener("click", () => confirmarYEliminarReserva(reserva));
+    if (btnDetRecuperar) btnDetRecuperar.addEventListener("click", () => recuperarReservaEliminada(reserva));
+    if (btnDetEliminarDef) btnDetEliminarDef.addEventListener("click", () => confirmarYEliminarDefinitivamente(reserva));
 
     let detallesHtml = "";
     if (asiste && reserva.invitados && reserva.invitados.length > 0) {
@@ -3076,7 +3447,32 @@ function abrirModalDetalle(reserva) {
         `;
     }
 
+    let avisosDetalleHtml = "";
+    if (reserva.eliminada) {
+        avisosDetalleHtml += `
+            <div class="detalle-deleted-banner">
+                <i class="ph ph-clock-counter-clockwise"></i>
+                <span>Esta reserva está en <strong>Eliminadas</strong>${fechaElim ? ` (eliminada el ${escaparHTML(fechaElim)})` : ""}. Puedes recuperarla con el botón superior.</span>
+            </div>
+        `;
+    } else if (devInfo && devInfo.esSegundaOMas) {
+        avisosDetalleHtml += `
+            <div class="detalle-device-banner">
+                <i class="ph-fill ph-warning"></i>
+                <span><strong>Aviso:</strong> esta es la <strong>${devInfo.orden}.ª reserva</strong> enviada desde el mismo dispositivo${devInfo.esFallbackPrevio ? "" : ` (${devInfo.total} activas en total)`}. Comprueba si se trata de un duplicado o de personas distintas antes de eliminarla.</span>
+            </div>
+        `;
+    } else if (devInfo && devInfo.esMultiple && devInfo.total >= 2) {
+        avisosDetalleHtml += `
+            <div class="detalle-device-banner is-first">
+                <i class="ph ph-devices"></i>
+                <span>Este dispositivo ha enviado <strong>${devInfo.total} reservas activas</strong> (esta es la 1.ª).</span>
+            </div>
+        `;
+    }
+
     detalleBody.innerHTML = `
+        ${avisosDetalleHtml}
         <div class="detalle-section">
             <h4 class="detalle-section-title"><i class="ph ph-users-three"></i> Desglose de Asistentes y Mesas</h4>
             <div class="detalle-guests-list">${detallesHtml}</div>
@@ -5734,9 +6130,17 @@ if (btnEntrar) btnEntrar.addEventListener("click", validarCredenciales);
 
 if (btnCerrarPanel) btnCerrarPanel.addEventListener("click", cerrarPanelPrivado);
 
-// Listeners de Pestañas Superiores (Reservas vs Distribución de Mesas)
+// Listeners de Pestañas Superiores (Reservas vs Distribución de Mesas vs Eliminadas)
 if (tabVistaReservas) tabVistaReservas.addEventListener("click", () => cambiarVistaPanel("reservas"));
 if (tabVistaMesas) tabVistaMesas.addEventListener("click", () => cambiarVistaPanel("mesas"));
+if (tabVistaEliminadas) tabVistaEliminadas.addEventListener("click", () => cambiarVistaPanel("eliminadas"));
+
+if (btnLimpiarFiltroDispositivo) {
+    btnLimpiarFiltroDispositivo.addEventListener("click", () => {
+        filtroDeviceIdActivo = "";
+        aplicarFiltrosYRenderizar();
+    });
+}
 
 // Listeners de Buscador en Tiempo Real (Vista Reservas)
 if (buscadorReservas) {
@@ -5766,6 +6170,7 @@ if (filtrosContainer) {
             filtrosContainer.querySelectorAll(".app-filter-pill").forEach(b => b.classList.remove("active"));
             this.classList.add("active");
             filtroActivo = this.getAttribute("data-filter") || "todos";
+            filtroDeviceIdActivo = "";
             aplicarFiltrosYRenderizar();
         });
     });

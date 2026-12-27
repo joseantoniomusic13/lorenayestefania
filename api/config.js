@@ -19,6 +19,7 @@ module.exports = function handler(req, res) {
 
     const reservasCollection = (process.env.FIREBASE_COLLECTION || "reservas").trim();
     const mesasCollection = (process.env.FIREBASE_MESAS_COLLECTION || "mesas").trim();
+    const presenciaCollection = (process.env.FIREBASE_PRESENCIA_COLLECTION || "presencia").trim();
 
     if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
         return res.status(500).json({
@@ -30,6 +31,7 @@ module.exports = function handler(req, res) {
     return res.status(200).json({
         firebaseConfig,
         reservasCollection,
-        mesasCollection
+        mesasCollection,
+        presenciaCollection
     });
 };

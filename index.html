@@ -31,7 +31,7 @@
     <!-- Phosphor Icons (Librería moderna de iconos) -->
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
-    <link rel="stylesheet" href="style.css?v=11">
+    <link rel="stylesheet" href="style.css?v=12">
 </head>
 
 <body>
@@ -484,6 +484,11 @@
                 </div>
             </div>
             <div class="app-topbar-actions">
+                <button type="button" id="btn-usuarios-online" class="app-online-pill" title="Ver usuarios conectados ahora mismo" aria-haspopup="dialog" aria-expanded="false">
+                    <span class="online-dot" id="online-dot"></span>
+                    <span id="online-count-text">Ver conectados</span>
+                    <i class="ph ph-caret-down online-pill-caret"></i>
+                </button>
                 <button type="button" id="btn-exportar-catering" class="app-btn app-btn-export" title="Descargar informe Excel/CSV para Catering y Autobuses">
                     <i class="ph ph-file-xls"></i>
                     <span>Excel Catering</span>
@@ -1138,6 +1143,59 @@
         </div>
     </div>
 
+    <!-- ============================================================
+         MODAL DE USUARIOS CONECTADOS EN TIEMPO REAL
+         ============================================================ -->
+    <div id="modal-usuarios-online" class="modal-privado modal-detalle" role="dialog" aria-modal="true" aria-labelledby="modal-online-title">
+        <div class="modal-privado-overlay" id="modal-online-overlay"></div>
+        <div class="modal-detalle-box app-modal-form-box modal-online-box">
+            <button type="button" class="modal-privado-close" id="btn-cerrar-modal-online" aria-label="Cerrar">
+                <i class="ph ph-x"></i>
+            </button>
+            <div class="app-modal-header">
+                <div class="app-modal-icon online-modal-icon">
+                    <i class="ph ph-broadcast"></i>
+                </div>
+                <div>
+                    <h2 id="modal-online-title">Usuarios Conectados Ahora</h2>
+                    <p id="modal-online-subtitle">Actividad en directo de los últimos 75 segundos (se actualiza automáticamente).</p>
+                </div>
+            </div>
+
+            <div class="app-modal-body modal-online-body">
+                <div class="online-summary-grid">
+                    <div class="online-summary-card is-total">
+                        <span class="online-summary-num" id="online-stat-total">0</span>
+                        <span class="online-summary-label">Total activos</span>
+                    </div>
+                    <div class="online-summary-card is-guests">
+                        <span class="online-summary-num" id="online-stat-invitados">0</span>
+                        <span class="online-summary-label">En la web</span>
+                    </div>
+                    <div class="online-summary-card is-admin">
+                        <span class="online-summary-num" id="online-stat-admin">0</span>
+                        <span class="online-summary-label">En el panel</span>
+                    </div>
+                </div>
+
+                <div class="online-devices-row" id="online-devices-row">
+                    <span class="online-device-chip"><i class="ph ph-device-mobile"></i> Móvil: <strong id="online-dev-movil">0</strong></span>
+                    <span class="online-device-chip"><i class="ph ph-device-tablet"></i> Tablet: <strong id="online-dev-tablet">0</strong></span>
+                    <span class="online-device-chip"><i class="ph ph-desktop"></i> Ordenador: <strong id="online-dev-pc">0</strong></span>
+                </div>
+
+                <div id="online-users-notice" class="online-notice" style="display:none;"></div>
+
+                <div id="online-users-list" class="online-sessions-list"></div>
+            </div>
+
+            <div class="app-modal-footer modal-online-footer">
+                <span class="online-footer-hint"><i class="ph ph-info"></i> Cada pestaña abierta cuenta como una sesión activa.</span>
+                <button type="button" id="btn-cerrar-online-footer" class="app-btn app-btn-secondary">Cerrar</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Toast de notificaciones de la App -->
     <div id="app-toast" class="app-toast" aria-live="polite"></div>
 
@@ -1151,7 +1209,7 @@
     </audio>
 
     <!-- Inicialización de Firebase v13.2.0 + Lógica de la aplicación -->
-    <script type="module" src="script.js?v=14"></script>
+    <script type="module" src="script.js?v=16"></script>
 
 </body>
 

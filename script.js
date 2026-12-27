@@ -10,6 +10,7 @@ import {
     getDoc,
     getDocs,
     doc,
+    setDoc,
     updateDoc,
     deleteDoc,
     onSnapshot
@@ -71,6 +72,7 @@ async function obtenerFirestore() {
             let firebaseConfig = null;
             let reservasCollection = "reservas";
             let mesasCollection = "mesas";
+            let presenciaCollection = "presencia";
 
             const res = await fetch("/api/config");
             const contentType = res.headers.get("content-type") || "";
@@ -80,6 +82,7 @@ async function obtenerFirestore() {
                 firebaseConfig = data.firebaseConfig;
                 reservasCollection = data.reservasCollection || "reservas";
                 mesasCollection = data.mesasCollection || "mesas";
+                presenciaCollection = data.presenciaCollection || "presencia";
             } else if (esEntornoLocal()) {
                 const localEnv = await cargarEnvLocalFallback();
                 if (localEnv && localEnv.FIREBASE_API_KEY) {
@@ -94,6 +97,7 @@ async function obtenerFirestore() {
                     };
                     reservasCollection = localEnv.FIREBASE_COLLECTION || "reservas";
                     mesasCollection = localEnv.FIREBASE_MESAS_COLLECTION || "mesas";
+                    presenciaCollection = localEnv.FIREBASE_PRESENCIA_COLLECTION || "presencia";
                 }
             }
 
@@ -109,7 +113,7 @@ async function obtenerFirestore() {
             }
 
             const db = getFirestore(app);
-            firestoreInstance = { db, reservasCollection, mesasCollection };
+            firestoreInstance = { db, reservasCollection, mesasCollection, presenciaCollection };
             return firestoreInstance;
         } catch (err) {
             firestoreInitPromise = null;
@@ -1341,6 +1345,11 @@ let textoBusquedaMesas = "";
 let pendientesMesaOculto = false;
 let unsubscribeFirestore = null;
 let unsubscribeMesasFirestore = null;
+let unsubscribePresenciaFirestore = null;
+let intervaloHeartbeatPresencia = null;
+let intervaloRefrescoPresencia = null;
+let sesionesPresenciaRaw = [];
+let errorPresenciaActual = "";
 let resolverConfirmacionEliminar = null;
 
 /** Abre el modal de login privado (o entra directo si la sesión sigue activa en esta pestaña) */
@@ -1463,14 +1472,18 @@ function mostrarPanelPrivado() {
     document.body.style.overflow = "hidden";
     panelPrivado.style.display = "flex";
     panelPrivado.scrollTop = 0;
+    if (onlineCountText) onlineCountText.textContent = "Ver conectados";
+    if (btnUsuariosOnline) btnUsuariosOnline.classList.remove("is-error");
     iniciarEscuchaReservas();
     iniciarEscuchaMesas();
+    registrarActividadPresencia(true);
 }
 
 /** Cierra la sesión del panel privado y vuelve a la web pública */
 function cerrarPanelPrivado() {
     if (!panelPrivado) return;
     sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    cerrarModalUsuariosOnline();
     if (unsubscribeFirestore) {
         unsubscribeFirestore();
         unsubscribeFirestore = null;
@@ -1479,9 +1492,11 @@ function cerrarPanelPrivado() {
         unsubscribeMesasFirestore();
         unsubscribeMesasFirestore = null;
     }
+    detenerEscuchaPresencia();
     panelPrivado.style.display = "none";
     document.body.classList.remove("app-privada-activa");
     document.body.style.overflow = "";
+    enviarHeartbeatPresencia();
 }
 
 /** Cambia entre la pestaña de Reservas, Distribución de Mesas y Eliminadas */
@@ -1519,6 +1534,406 @@ function cambiarVistaPanel(vista) {
     if (panelPrivado) {
         panelPrivado.scrollTop = 0;
     }
+    if (document.body.classList.contains("app-privada-activa")) {
+        registrarActividadPresencia(true);
+    }
+}
+
+// ==========================================================================
+// PRESENCIA EN TIEMPO REAL (USUARIOS CONECTADOS AHORA)
+// ==========================================================================
+const PRESENCIA_SESSION_KEY = "wedding_presence_session_id";
+const PRESENCIA_CONNECTED_KEY = "wedding_presence_connected_at";
+const PRESENCIA_HEARTBEAT_MS = 25 * 1000;
+const PRESENCIA_INACTIVIDAD_MS = 5 * 60 * 1000;
+const PRESENCIA_ACTIVA_MS = 75 * 1000;
+const PRESENCIA_LIMPIEZA_MS = 10 * 60 * 1000;
+
+let presenciaSessionIdMemoria = "";
+let presenciaConnectedAtMemoria = 0;
+let ultimaActividadPresenciaMs = Date.now();
+let presenciaPausadaPorInactividad = false;
+
+const btnUsuariosOnline = document.getElementById("btn-usuarios-online");
+const onlineCountText = document.getElementById("online-count-text");
+const modalUsuariosOnline = document.getElementById("modal-usuarios-online");
+const modalOnlineOverlay = document.getElementById("modal-online-overlay");
+const btnCerrarModalOnline = document.getElementById("btn-cerrar-modal-online");
+const btnCerrarOnlineFooter = document.getElementById("btn-cerrar-online-footer");
+const onlineStatTotal = document.getElementById("online-stat-total");
+const onlineStatInvitados = document.getElementById("online-stat-invitados");
+const onlineStatAdmin = document.getElementById("online-stat-admin");
+const onlineDevMovil = document.getElementById("online-dev-movil");
+const onlineDevTablet = document.getElementById("online-dev-tablet");
+const onlineDevPc = document.getElementById("online-dev-pc");
+const onlineUsersList = document.getElementById("online-users-list");
+const onlineUsersNotice = document.getElementById("online-users-notice");
+
+function obtenerSessionIdPresencia() {
+    if (presenciaSessionIdMemoria) return presenciaSessionIdMemoria;
+    try {
+        let id = sessionStorage.getItem(PRESENCIA_SESSION_KEY);
+        if (!id || !/^ses_[a-zA-Z0-9_-]{8,64}$/.test(id)) {
+            if (window.crypto && typeof window.crypto.randomUUID === "function") {
+                id = "ses_" + window.crypto.randomUUID();
+            } else {
+                id = "ses_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 12);
+            }
+            sessionStorage.setItem(PRESENCIA_SESSION_KEY, id);
+        }
+        presenciaSessionIdMemoria = id;
+        return id;
+    } catch (e) {
+        presenciaSessionIdMemoria = "ses_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 12);
+        return presenciaSessionIdMemoria;
+    }
+}
+
+function obtenerConnectedAtPresencia() {
+    if (presenciaConnectedAtMemoria > 0) return presenciaConnectedAtMemoria;
+    const ahora = Date.now();
+    try {
+        const raw = Number(sessionStorage.getItem(PRESENCIA_CONNECTED_KEY));
+        if (Number.isFinite(raw) && raw > 0 && Math.abs(ahora - raw) < 24 * 60 * 60 * 1000) {
+            presenciaConnectedAtMemoria = raw;
+            return raw;
+        }
+        sessionStorage.setItem(PRESENCIA_CONNECTED_KEY, String(ahora));
+    } catch (e) {
+        // Ignorar si sessionStorage no está disponible
+    }
+    presenciaConnectedAtMemoria = ahora;
+    return ahora;
+}
+
+function detectarTipoDispositivo() {
+    const ua = String(navigator.userAgent || "").toLowerCase();
+    const ancho = window.innerWidth || 0;
+    if (/ipad|tablet|playbook|silk/.test(ua) || (/android/.test(ua) && !/mobile/.test(ua))) {
+        return "Tablet";
+    }
+    if (/mobi|iphone|ipod|android|blackberry|iemobile/.test(ua) || (ancho > 0 && ancho < 640)) {
+        return "Móvil";
+    }
+    if (ancho >= 640 && ancho <= 1024 && navigator.maxTouchPoints > 1) {
+        return "Tablet";
+    }
+    return "Ordenador";
+}
+
+function obtenerSeccionActual() {
+    if (document.body.classList.contains("app-privada-activa")) {
+        if (vistaActivaPanel === "mesas") return "Admin · Mesas";
+        if (vistaActivaPanel === "eliminadas") return "Admin · Eliminadas";
+        return "Admin · Reservas";
+    }
+
+    const secciones = [
+        { selector: ".hero", nombre: "Inicio" },
+        { selector: ".countdown", nombre: "Cuenta atrás" },
+        { selector: "#itinerario", nombre: "Itinerario" },
+        { selector: "#ubicacion", nombre: "Ubicación" },
+        { selector: "#alojamiento", nombre: "Alojamiento" },
+        { selector: "#wedshoots", nombre: "Fotos" },
+        { selector: "#dress-code", nombre: "Dress Code" },
+        { selector: "#rsvp", nombre: "Confirmación RSVP" },
+        { selector: "#contacto", nombre: "Contacto" }
+    ];
+
+    const puntoLectura = window.innerHeight * 0.35;
+    let activa = "Inicio";
+    for (const item of secciones) {
+        const el = document.querySelector(item.selector);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= puntoLectura) {
+            activa = item.nombre;
+        }
+    }
+    return activa.slice(0, 60);
+}
+
+async function enviarHeartbeatPresencia() {
+    if (document.visibilityState === "hidden") return;
+    if (Date.now() - ultimaActividadPresenciaMs >= PRESENCIA_INACTIVIDAD_MS) {
+        presenciaPausadaPorInactividad = true;
+        return;
+    }
+    try {
+        const { db, presenciaCollection } = await obtenerFirestore();
+        const sessionId = obtenerSessionIdPresencia();
+        const now = Date.now();
+        const payload = {
+            lastSeen: now,
+            connectedAt: obtenerConnectedAtPresencia(),
+            dispositivo: detectarTipoDispositivo(),
+            seccion: obtenerSeccionActual(),
+            esAdmin: document.body.classList.contains("app-privada-activa")
+        };
+        await setDoc(doc(db, presenciaCollection, sessionId), payload);
+    } catch (e) {
+        // Silencioso para no afectar nunca a la experiencia de los invitados
+    }
+}
+
+function registrarActividadPresencia(forzarEnvio = false) {
+    const ahora = Date.now();
+    if (!forzarEnvio && !presenciaPausadaPorInactividad && (ahora - ultimaActividadPresenciaMs) < 1000) {
+        return;
+    }
+    ultimaActividadPresenciaMs = ahora;
+    if (presenciaPausadaPorInactividad || forzarEnvio) {
+        presenciaPausadaPorInactividad = false;
+        enviarHeartbeatPresencia();
+    }
+}
+
+async function eliminarPresenciaPropia() {
+    if (!presenciaSessionIdMemoria || !firestoreInstance) return;
+    try {
+        const { db, presenciaCollection } = firestoreInstance;
+        await deleteDoc(doc(db, presenciaCollection, presenciaSessionIdMemoria));
+    } catch (e) {
+        // Ignorar errores al cerrar la pestaña
+    }
+}
+
+function iniciarHeartbeatPresencia() {
+    if (intervaloHeartbeatPresencia) return;
+    ultimaActividadPresenciaMs = Date.now();
+    presenciaPausadaPorInactividad = false;
+    enviarHeartbeatPresencia();
+
+    intervaloHeartbeatPresencia = window.setInterval(() => {
+        if (document.visibilityState !== "visible") return;
+        if (Date.now() - ultimaActividadPresenciaMs >= PRESENCIA_INACTIVIDAD_MS) {
+            presenciaPausadaPorInactividad = true;
+            return;
+        }
+        enviarHeartbeatPresencia();
+    }, PRESENCIA_HEARTBEAT_MS);
+
+    const eventosActividad = ["pointerdown", "mousemove", "keydown", "scroll", "touchstart"];
+    eventosActividad.forEach((evt) => {
+        window.addEventListener(evt, () => registrarActividadPresencia(false), { passive: true });
+    });
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+            registrarActividadPresencia(true);
+        }
+    });
+
+    window.addEventListener("pagehide", () => {
+        eliminarPresenciaPropia();
+    });
+}
+
+function formatearTiempoRelativoCorto(msDesde) {
+    const seg = Math.max(0, Math.floor(msDesde / 1000));
+    if (seg < 10) return "ahora mismo";
+    if (seg < 60) return `hace ${seg} s`;
+    const min = Math.floor(seg / 60);
+    if (min < 60) return `hace ${min} min`;
+    const hrs = Math.floor(min / 60);
+    return `hace ${hrs} h`;
+}
+
+function formatearDuracionConexion(msDuracion) {
+    const min = Math.max(0, Math.floor(msDuracion / 60000));
+    if (min < 1) return "menos de 1 min";
+    if (min < 60) return `${min} min conectado`;
+    const hrs = Math.floor(min / 60);
+    const restoMin = min % 60;
+    return restoMin > 0 ? `${hrs} h ${restoMin} min` : `${hrs} h conectado`;
+}
+
+function iconoDispositivoPresencia(dispositivo) {
+    if (dispositivo === "Móvil") return "ph-device-mobile";
+    if (dispositivo === "Tablet") return "ph-device-tablet";
+    return "ph-desktop";
+}
+
+function renderizarPresenciaAdmin() {
+    const ahora = Date.now();
+    const miSessionId = obtenerSessionIdPresencia();
+
+    if (btnUsuariosOnline) {
+        btnUsuariosOnline.classList.toggle("is-error", Boolean(errorPresenciaActual));
+    }
+
+    if (errorPresenciaActual) {
+        if (onlineCountText) onlineCountText.textContent = "Sin permiso";
+        if (onlineUsersNotice) {
+            onlineUsersNotice.style.display = "flex";
+            onlineUsersNotice.innerHTML = `<i class="ph ph-warning-circle"></i><span>${escaparHTML(errorPresenciaActual)}</span>`;
+        }
+        if (onlineUsersList) onlineUsersList.innerHTML = "";
+        return;
+    }
+
+    if (onlineUsersNotice) {
+        onlineUsersNotice.style.display = "none";
+        onlineUsersNotice.innerHTML = "";
+    }
+
+    const activas = sesionesPresenciaRaw
+        .filter(s => typeof s.lastSeen === "number" && (ahora - s.lastSeen) <= PRESENCIA_ACTIVA_MS)
+        .sort((a, b) => {
+            if (a.id === miSessionId) return -1;
+            if (b.id === miSessionId) return 1;
+            return (b.lastSeen || 0) - (a.lastSeen || 0);
+        });
+
+    const total = activas.length;
+    const totalAdmin = activas.filter(s => s.esAdmin === true).length;
+    const totalInvitados = total - totalAdmin;
+    const movil = activas.filter(s => s.dispositivo === "Móvil").length;
+    const tablet = activas.filter(s => s.dispositivo === "Tablet").length;
+    const pc = activas.filter(s => s.dispositivo !== "Móvil" && s.dispositivo !== "Tablet").length;
+
+    if (onlineCountText) {
+        onlineCountText.textContent = total === 1 ? "1 conectado" : `${total} conectados`;
+    }
+    if (onlineStatTotal) onlineStatTotal.textContent = String(total);
+    if (onlineStatInvitados) onlineStatInvitados.textContent = String(totalInvitados);
+    if (onlineStatAdmin) onlineStatAdmin.textContent = String(totalAdmin);
+    if (onlineDevMovil) onlineDevMovil.textContent = String(movil);
+    if (onlineDevTablet) onlineDevTablet.textContent = String(tablet);
+    if (onlineDevPc) onlineDevPc.textContent = String(pc);
+
+    if (!onlineUsersList) return;
+
+    if (total === 0) {
+        onlineUsersList.innerHTML = `<div class="online-empty-state">No hay sesiones activas detectadas en los últimos 75 segundos.</div>`;
+        return;
+    }
+
+    onlineUsersList.innerHTML = activas.map(s => {
+        const esYo = s.id === miSessionId;
+        const esAdm = s.esAdmin === true;
+        const disp = s.dispositivo || "Ordenador";
+        const sec = s.seccion || (esAdm ? "Panel Admin" : "Inicio");
+        const iconClass = iconoDispositivoPresencia(disp);
+        const tiempoActividad = formatearTiempoRelativoCorto(ahora - (s.lastSeen || ahora));
+        const duracion = formatearDuracionConexion(ahora - (s.connectedAt || s.lastSeen || ahora));
+
+        return `
+            <div class="online-session-item ${esYo ? "is-me" : ""} ${esAdm ? "is-admin" : ""}">
+                <div class="online-device-icon">
+                    <i class="ph ${iconClass}"></i>
+                </div>
+                <div class="online-session-info">
+                    <div class="online-session-top">
+                        <span class="online-session-device">${escaparHTML(disp)}</span>
+                        <span class="online-role-badge ${esAdm ? "role-admin" : "role-web"}">${esAdm ? "Admin" : "Web pública"}</span>
+                        ${esYo ? `<span class="online-role-badge role-me">Tú</span>` : ""}
+                    </div>
+                    <div class="online-session-meta">
+                        <span><i class="ph ph-compass"></i> ${escaparHTML(sec)}</span>
+                        <span><i class="ph ph-clock"></i> ${escaparHTML(duracion)}</span>
+                    </div>
+                </div>
+                <span class="online-session-time">${escaparHTML(tiempoActividad)}</span>
+            </div>
+        `;
+    }).join("");
+}
+
+function detenerEscuchaPresencia() {
+    if (unsubscribePresenciaFirestore) {
+        unsubscribePresenciaFirestore();
+        unsubscribePresenciaFirestore = null;
+    }
+    if (intervaloRefrescoPresencia) {
+        window.clearInterval(intervaloRefrescoPresencia);
+        intervaloRefrescoPresencia = null;
+    }
+    sesionesPresenciaRaw = [];
+    errorPresenciaActual = "";
+}
+
+async function iniciarEscuchaPresencia() {
+    detenerEscuchaPresencia();
+
+    try {
+        const { db, presenciaCollection } = await obtenerFirestore();
+        const modalAbierto = Boolean(modalUsuariosOnline && modalUsuariosOnline.classList.contains("activo"));
+        if (!document.body.classList.contains("app-privada-activa") || !modalAbierto) return;
+
+        const colRef = collection(db, presenciaCollection);
+        unsubscribePresenciaFirestore = onSnapshot(colRef, (snapshot) => {
+            errorPresenciaActual = "";
+            const lista = [];
+            const ahora = Date.now();
+            let borrados = 0;
+
+            snapshot.forEach(docSnap => {
+                const data = docSnap.data() || {};
+                const lastSeen = typeof data.lastSeen === "number" ? data.lastSeen : 0;
+                if (lastSeen > 0 && (ahora - lastSeen) > PRESENCIA_LIMPIEZA_MS && borrados < 5) {
+                    borrados++;
+                    deleteDoc(doc(db, presenciaCollection, docSnap.id)).catch(() => {});
+                    return;
+                }
+                lista.push({
+                    id: docSnap.id,
+                    lastSeen,
+                    connectedAt: typeof data.connectedAt === "number" ? data.connectedAt : lastSeen,
+                    dispositivo: String(data.dispositivo || "Ordenador"),
+                    seccion: String(data.seccion || "Inicio"),
+                    esAdmin: Boolean(data.esAdmin)
+                });
+            });
+
+            sesionesPresenciaRaw = lista;
+            renderizarPresenciaAdmin();
+        }, (err) => {
+            console.warn("No se pudo escuchar la colección de presencia:", err);
+            errorPresenciaActual = "Firestore no permitió leer la colección \"presencia\". Publica las reglas actualizadas de firestore.rules en Firebase Console.";
+            renderizarPresenciaAdmin();
+        });
+
+        intervaloRefrescoPresencia = window.setInterval(() => {
+            const sigueAbierto = Boolean(modalUsuariosOnline && modalUsuariosOnline.classList.contains("activo"));
+            if (document.body.classList.contains("app-privada-activa") && sigueAbierto) {
+                renderizarPresenciaAdmin();
+            }
+        }, 10000);
+    } catch (err) {
+        console.warn("Error iniciando escucha de presencia:", err);
+        errorPresenciaActual = "No se pudo conectar el contador en directo con Firestore.";
+        renderizarPresenciaAdmin();
+    }
+}
+
+function abrirModalUsuariosOnline() {
+    if (!modalUsuariosOnline) return;
+    modalUsuariosOnline.classList.add("activo");
+    if (btnUsuariosOnline) {
+        btnUsuariosOnline.setAttribute("aria-expanded", "true");
+        btnUsuariosOnline.classList.remove("is-error");
+    }
+    if (onlineCountText) onlineCountText.textContent = "Consultando...";
+    if (onlineUsersNotice) {
+        onlineUsersNotice.style.display = "none";
+        onlineUsersNotice.innerHTML = "";
+    }
+    if (onlineUsersList) {
+        onlineUsersList.innerHTML = `<div class="online-empty-state">Conectando con la lista en directo...</div>`;
+    }
+    iniciarEscuchaPresencia();
+}
+
+function cerrarModalUsuariosOnline() {
+    if (!modalUsuariosOnline) return;
+    modalUsuariosOnline.classList.remove("activo");
+    detenerEscuchaPresencia();
+    if (btnUsuariosOnline) {
+        btnUsuariosOnline.setAttribute("aria-expanded", "false");
+        btnUsuariosOnline.classList.remove("is-error");
+    }
+    if (onlineCountText) onlineCountText.textContent = "Ver conectados";
 }
 
 // ==========================================================================
@@ -6311,6 +6726,12 @@ if (btnCancelarManual) btnCancelarManual.addEventListener("click", cerrarModalMa
 if (modalDetalleOverlay) modalDetalleOverlay.addEventListener("click", cerrarModalDetalle);
 if (btnCerrarDetalle) btnCerrarDetalle.addEventListener("click", cerrarModalDetalle);
 
+// Listeners del Modal de Usuarios Conectados en Tiempo Real
+if (btnUsuariosOnline) btnUsuariosOnline.addEventListener("click", abrirModalUsuariosOnline);
+if (modalOnlineOverlay) modalOnlineOverlay.addEventListener("click", cerrarModalUsuariosOnline);
+if (btnCerrarModalOnline) btnCerrarModalOnline.addEventListener("click", cerrarModalUsuariosOnline);
+if (btnCerrarOnlineFooter) btnCerrarOnlineFooter.addEventListener("click", cerrarModalUsuariosOnline);
+
 // Listeners del Modal Confirmar Eliminación
 if (modalEliminarOverlay) modalEliminarOverlay.addEventListener("click", () => cerrarModalConfirmarEliminar(false));
 if (btnCancelarEliminar) btnCancelarEliminar.addEventListener("click", () => cerrarModalConfirmarEliminar(false));
@@ -6321,6 +6742,8 @@ document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
         if (modalConfirmarBus && modalConfirmarBus.classList.contains("activo")) {
             cerrarModalConfirmarBus(false);
+        } else if (modalUsuariosOnline && modalUsuariosOnline.classList.contains("activo")) {
+            cerrarModalUsuariosOnline();
         } else if (modalConfirmarEliminar && modalConfirmarEliminar.classList.contains("activo")) {
             cerrarModalConfirmarEliminar(false);
         } else if (modalMesa && modalMesa.classList.contains("activo")) {
@@ -6334,6 +6757,9 @@ document.addEventListener("keydown", function (e) {
         }
     }
 });
+
+// Iniciar seguimiento ligero de presencia para el contador del panel admin
+iniciarHeartbeatPresencia();
 
 // Restaurar sesión del Panel de Organizadoras si recargan la pestaña
 if (sessionStorage.getItem(ADMIN_SESSION_KEY) === "1") {

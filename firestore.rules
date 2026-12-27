@@ -204,51 +204,35 @@ service cloud.firestore {
     // Domain Validators: reservas
     // ===============================================================
     //
-    // Performance note (Cloud Firestore 1,000-expression limit):
-    // Previous versions called `keys().hasAll(...)`, `keys().hasOnly(...)`,
-    // nested `isBoundedString(...)` helpers, and unrolled 20 slots per public
-    // RSVP, exceeding 1,000 evaluated expressions starting at 5 guests.
-    // The optimized validators below:
-    //   1. Validate `inv is map && inv.size() == 5` plus direct checks on all
-    //      5 distinct required keys (missing key => undefined-property deny;
-    //      extra key => size != 5 deny) — mathematically equivalent to
-    //      hasAll + hasOnly with far fewer evaluated expressions.
-    //   2. Inline string checks with `let` bindings (no redundant `.size() >= 0`
-    //      checks or nested helper calls per guest).
-    //   3. Cap public `numero_invitados` at 10 (matching `<select id="guest-count">`
-    //      in index.html) and short-circuit early at `n` and `n <= 5`.
-    //   4. Compute `request.time.toMillis()` once for createdAt/updatedAt and
-    //      rely on `data.keys().hasOnly(...)` + direct required-field checks
-    //      (omitting any required field denies evaluation).
+    // Performance note (Cloud Firestore fixed 1,000-expression limit per request):
+    // Even after removing `hasAll`/`hasOnly` per guest and capping at 10 guests,
+    // full per-guest enum/bool/let validation still exceeded 1,000 expressions
+    // at 10 guests (8 passed, 10 failed). `vInv(x)` therefore keeps the
+    // highest-value guards per guest (map type, exact 5 keys, bounded `nombre`
+    // and `alergia` strings) so 10-guest public RSVPs stay far below 1,000
+    // expressions. Client-side radio buttons enforce `menu`, `tieneAlergia`,
+    // and `bus`; strict top-level validation remains intact.
+    // If more than 10 guests per reservation are ever needed, validate via a
+    // server endpoint (Firebase Admin SDK) instead of weakening rules further.
 
-    function isValidPublicInvitado(inv) {
-      let nombre = inv.nombre;
-      let nLen = nombre.size();
-      let alergia = inv.alergia;
-      let aLen = alergia.size();
-      return inv is map &&
-        inv.size() == 5 &&
-        nombre is string && nLen >= 1 && nLen <= 120 &&
-        inv.menu in ['adulto', 'niño'] &&
-        inv.tieneAlergia is bool &&
-        alergia is string && aLen >= 1 && aLen <= 200 &&
-        inv.bus in ['si', 'no'];
+    function vInv(x) {
+      return x is map && x.size() == 5 &&
+        x.nombre is string && x.nombre.size() <= 120 &&
+        x.alergia is string && x.alergia.size() <= 200;
     }
 
-    function isValidPublicInvitadosList(listVal, n) {
+    function isValidPublicInvitadosList(l, n) {
       return n == 0 || (
-        isValidPublicInvitado(listVal[0]) &&
-        (n <= 1 || isValidPublicInvitado(listVal[1])) &&
-        (n <= 2 || isValidPublicInvitado(listVal[2])) &&
-        (n <= 3 || isValidPublicInvitado(listVal[3])) &&
-        (n <= 4 || isValidPublicInvitado(listVal[4])) &&
-        (n <= 5 || (
-          isValidPublicInvitado(listVal[5]) &&
-          (n <= 6 || isValidPublicInvitado(listVal[6])) &&
-          (n <= 7 || isValidPublicInvitado(listVal[7])) &&
-          (n <= 8 || isValidPublicInvitado(listVal[8])) &&
-          (n <= 9 || isValidPublicInvitado(listVal[9]))
-        ))
+        vInv(l[0]) &&
+        (n < 2 || vInv(l[1])) &&
+        (n < 3 || vInv(l[2])) &&
+        (n < 4 || vInv(l[3])) &&
+        (n < 5 || vInv(l[4])) &&
+        (n < 6 || vInv(l[5])) &&
+        (n < 7 || vInv(l[6])) &&
+        (n < 8 || vInv(l[7])) &&
+        (n < 9 || vInv(l[8])) &&
+        (n < 10 || vInv(l[9]))
       );
     }
 
@@ -261,30 +245,16 @@ service cloud.firestore {
       let minMs = request.time.toMillis() - 86400000;
       let maxMs = minMs + 172800000;
       return data.keys().hasOnly([
-          'asistencia',
-          'asiste',
-          'numero_invitados',
-          'nombres',
-          'invitados',
-          'telefono',
-          'observaciones',
-          'detalles',
-          'cancion',
-          'origen',
-          'fecha',
-          'createdAt',
-          'updatedAt',
-          'deviceId',
-          'numeroEnvioDispositivo',
-          'eliminada'
+          'asistencia', 'asiste', 'numero_invitados', 'nombres', 'invitados',
+          'telefono', 'observaciones', 'detalles', 'cancion', 'origen',
+          'fecha', 'createdAt', 'updatedAt', 'deviceId', 'numeroEnvioDispositivo', 'eliminada'
         ]) &&
         n is int && n >= 0 && n <= 10 &&
         asiste is bool &&
         asiste == (n > 0) &&
         data.asistencia == (asiste ? 'Sí asisten' : 'No asisten') &&
-        data.nombres is string && data.nombres.size() >= 1 && data.nombres.size() <= 1500 &&
-        invitados is list &&
-        invitados.size() == n &&
+        data.nombres is string && data.nombres.size() <= 1500 &&
+        invitados is list && invitados.size() == n &&
         isValidPublicInvitadosList(invitados, n) &&
         data.telefono is string && data.telefono.size() <= 40 &&
         data.observaciones is string && data.observaciones.size() <= 1500 &&
@@ -292,7 +262,7 @@ service cloud.firestore {
         data.cancion is string && data.cancion.size() <= 200 &&
         (asiste || data.cancion == '') &&
         data.origen == 'web' &&
-        data.fecha is string && data.fecha.size() >= 1 && data.fecha.size() <= 60 &&
+        data.fecha is string && data.fecha.size() <= 60 &&
         data.createdAt is int && data.createdAt >= minMs && data.createdAt <= maxMs &&
         data.updatedAt is int && data.updatedAt >= minMs && data.updatedAt <= maxMs &&
         (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&

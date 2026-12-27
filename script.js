@@ -4,6 +4,12 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-analytics.js";
 import {
+    getAuth,
+    signInWithEmailAndPassword,
+    signOut,
+    onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
+import {
     getFirestore,
     collection,
     addDoc,
@@ -113,7 +119,8 @@ async function obtenerFirestore() {
             }
 
             const db = getFirestore(app);
-            firestoreInstance = { db, reservasCollection, mesasCollection, presenciaCollection };
+            const auth = getAuth(app);
+            firestoreInstance = { db, auth, reservasCollection, mesasCollection, presenciaCollection };
             return firestoreInstance;
         } catch (err) {
             firestoreInitPromise = null;
@@ -1352,9 +1359,9 @@ let sesionesPresenciaRaw = [];
 let errorPresenciaActual = "";
 let resolverConfirmacionEliminar = null;
 
-/** Abre el modal de login privado (o entra directo si la sesión sigue activa en esta pestaña) */
+/** Abre el modal de login privado (o entra directo si la sesión sigue activa en Firebase Auth) */
 function abrirModal() {
-    if (sessionStorage.getItem(ADMIN_SESSION_KEY) === "1") {
+    if (sessionStorage.getItem(ADMIN_SESSION_KEY) === "1" && firestoreInstance && firestoreInstance.auth && firestoreInstance.auth.currentUser) {
         mostrarPanelPrivado();
         return;
     }
@@ -1406,7 +1413,7 @@ async function validarCredenciales() {
     };
 
     if (!usuarioVal || !passVal) {
-        mostrarFalloLogin("Por favor, introduce tanto el usuario como la contraseña.");
+        mostrarFalloLogin("Por favor, introduce tanto el correo electrónico como la contraseña.");
         return;
     }
 
@@ -1417,44 +1424,23 @@ async function validarCredenciales() {
     }
 
     try {
-        const res = await fetch("/api/auth", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ usuario: usuarioVal, password: passVal })
-        });
-        const contentType = res.headers.get("content-type") || "";
-
-        if (contentType.includes("application/json")) {
-            const data = await res.json();
-            if (res.ok && data.ok) {
-                mostrarPanelPrivado();
-                return;
-            }
-            mostrarFalloLogin(data.error || "Usuario o contraseña incorrectos. Inténtalo de nuevo.");
-            return;
-        }
-
-        // Fallback exclusivo para desarrollo estático local (p. ej. VS Code Live Server)
-        if (esEntornoLocal()) {
-            const localEnv = await cargarEnvLocalFallback();
-            const expectedUser = (localEnv && (localEnv.USUARIO_PRIVADO || localEnv.ADMIN_USER)) || "";
-            const expectedPass = (localEnv && (localEnv.CONTRASENA_PRIVADA || localEnv.ADMIN_PASSWORD)) || "";
-            if (
-                expectedUser &&
-                expectedPass &&
-                usuarioVal.toLowerCase() === expectedUser.toLowerCase() &&
-                passVal === expectedPass
-            ) {
-                mostrarPanelPrivado();
-                return;
-            }
-            mostrarFalloLogin("Usuario o contraseña incorrectos. Inténtalo de nuevo.");
-            return;
-        }
-
-        mostrarFalloLogin("No se pudo conectar con el servidor de autenticación.");
+        const { auth } = await obtenerFirestore();
+        await signInWithEmailAndPassword(auth, usuarioVal, passVal);
+        mostrarPanelPrivado();
     } catch (err) {
-        mostrarFalloLogin("Error de conexión al verificar credenciales.");
+        const code = err && err.code ? err.code : "";
+        if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
+            mostrarFalloLogin("Correo o contraseña incorrectos. Inténtalo de nuevo.");
+        } else if (code === "auth/invalid-email") {
+            mostrarFalloLogin("Introduce un correo electrónico válido.");
+        } else if (code === "auth/too-many-requests") {
+            mostrarFalloLogin("Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo.");
+        } else if (code === "auth/network-request-failed") {
+            mostrarFalloLogin("Error de red al conectar con Firebase Authentication.");
+        } else {
+            console.error("Error de autenticación:", err);
+            mostrarFalloLogin("No se pudo iniciar sesión. Revisa tus credenciales.");
+        }
     } finally {
         if (btnEntrar) {
             btnEntrar.disabled = false;
@@ -1497,6 +1483,9 @@ function cerrarPanelPrivado() {
     document.body.classList.remove("app-privada-activa");
     document.body.style.overflow = "";
     enviarHeartbeatPresencia();
+    if (firestoreInstance && firestoreInstance.auth) {
+        signOut(firestoreInstance.auth).catch(() => {});
+    }
 }
 
 /** Cambia entre la pestaña de Reservas, Distribución de Mesas y Eliminadas */
@@ -6761,7 +6750,18 @@ document.addEventListener("keydown", function (e) {
 // Iniciar seguimiento ligero de presencia para el contador del panel admin
 iniciarHeartbeatPresencia();
 
-// Restaurar sesión del Panel de Organizadoras si recargan la pestaña
+// Restaurar sesión del Panel de Organizadoras si recargan la pestaña (esperando a Firebase Auth)
 if (sessionStorage.getItem(ADMIN_SESSION_KEY) === "1") {
-    mostrarPanelPrivado();
+    obtenerFirestore().then(({ auth }) => {
+        const stopAuthCheck = onAuthStateChanged(auth, (user) => {
+            stopAuthCheck();
+            if (user) {
+                mostrarPanelPrivado();
+            } else {
+                sessionStorage.removeItem(ADMIN_SESSION_KEY);
+            }
+        });
+    }).catch(() => {
+        sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    });
 }

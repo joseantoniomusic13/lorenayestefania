@@ -40,6 +40,11 @@ rules_version = '2';
 //                public create must be within +/-24h of request.time.toMillis())
 //   - updatedAt: int/number ms since epoch (required on create/update;
 //                public create must be within +/-24h of request.time.toMillis())
+//   - deviceId: string (optional, 0..128; client-generated localStorage device ID)
+//   - numeroEnvioDispositivo: int (optional, 1..1000; 1-based submission counter per device)
+//   - eliminada: bool (optional; soft-delete flag — must equal false if present on public create)
+//   - eliminadaAt: null or int/number ms since epoch >= 0 (admin-only, optional;
+//                  Date.now() on soft delete, null when restored)
 //   - mesa: string (admin-only, optional, 0..500)
 //   - notasInternas: string (admin-only, optional, 0..2000)
 //   - noAsistenMesas: list of maps {nombre, mesa, mesaId?} (admin-only, optional, size <= 20)
@@ -75,24 +80,16 @@ rules_version = '2';
 // Admin Authorization Setup
 // ===============================================================
 //
-// isAdmin() checks a trusted Firebase Auth custom claim:
-//   request.auth != null && request.auth.token.admin == true
+// isAdmin() verifies the organizer's real Firebase Auth UID directly (no custom
+// claims required; the admin panel signs in with Firebase Auth Email/Password
+// via signInWithEmailAndPassword):
+//   request.auth != null && request.auth.uid == 'qpTojkCOekVMzaOyNeJvbPeHQKu2'
 //
-// To grant admin privileges to an organizer's Firebase Auth user (using the
-// Firebase Admin SDK from a trusted script or backend):
-//   admin.auth().setCustomUserClaims("<ORGANIZER_UID>", { admin: true });
+// Organizer account: lorenayestefania@gmail.com (UID: qpTojkCOekVMzaOyNeJvbPeHQKu2)
 //
-// Alternative (no custom claim): replace isAdmin() with a strict UID or
-// verified-email check, e.g.:
+// To add a second organizer UID later, update isAdmin() to use `in`:
 //   return isAuthenticated()
-//     && request.auth.token.email_verified == true
-//     && request.auth.token.email in ['lorena@example.com', 'estefania@example.com'];
-//
-// Note: The current admin panel validates against /api/auth and does NOT sign
-// into Firebase Auth yet. Until the admin panel signs into Firebase Auth
-// (e.g., via custom token issued by /api/auth or Firebase Email/Password auth
-// with the admin claim), admin reads/writes on reservas, mesas, and presencia
-// will be denied by these rules.
+//     && request.auth.uid in ['qpTojkCOekVMzaOyNeJvbPeHQKu2', '<SECOND_UID>'];
 //
 // ===============================================================
 // Presence Tracking Tradeoff Note (presencia)
@@ -107,7 +104,7 @@ rules_version = '2';
 //   stored, this risk is limited to transient presence indicators.
 // - `esAdmin` flag: Strictly a UI indicator inside the admin presence modal.
 //   It grants NO Firestore permissions or access to sensitive data (all admin
-//   rules rely exclusively on `isAdmin()` via Firebase Auth custom claims).
+//   rules rely exclusively on `isAdmin()` via Firebase Auth UID verification).
 //   A guest could spoof `esAdmin: true` in their own presence doc without
 //   gaining any privilege.
 // - Consider enabling Firebase App Check to curb automated spam on both
@@ -121,13 +118,11 @@ rules_version = '2';
 // Unauthenticated `get`, `list`, `update`, and `delete` are denied so PII
 // (phone numbers, guest names, allergies) can never be read or overwritten.
 //
-// IMPORTANT: In script.js (lines ~991-1048), returning guests who already
-// have `localStorage.wedding_rsvp_doc_id` currently call `getDoc` + `updateDoc`
-// and fall back to `addDoc` on error. With these rules, that fallback will
-// create a DUPLICATE reservation instead of updating the original one.
-// To support guest RSVP edits securely, route create/update through a
-// server-side endpoint (using Firebase Admin SDK + a signed edit token) or
-// Firebase Auth (e.g., anonymous auth + server-verified ownership).
+// In script.js, public RSVP submissions always call `addDoc` to create a new
+// reservation document (they never read or edit existing reservations),
+// tracking `deviceId` and `numeroEnvioDispositivo` so organizers can spot
+// multiple submissions from the same device.
+//
 // Consider also enabling Firebase App Check to curb automated RSVP spam.
 //
 // ===============================================================
@@ -143,9 +138,11 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Trusted authority source: Firebase Auth custom claim only (never client data).
+    // Trusted authority source: organizer's Firebase Auth UID only (never client data).
+    // To add a second organizer UID later, use:
+    //   return isAuthenticated() && request.auth.uid in ['qpTojkCOekVMzaOyNeJvbPeHQKu2', '<SECOND_UID>'];
     function isAdmin() {
-      return isAuthenticated() && request.auth.token.admin == true;
+      return isAuthenticated() && request.auth.uid == 'qpTojkCOekVMzaOyNeJvbPeHQKu2';
     }
 
     function hasRequiredFields(fields) {
@@ -235,7 +232,7 @@ service cloud.firestore {
 
     // Strict validator for unauthenticated public RSVP creation (construirDatosReserva prefix="public").
     function isValidPublicReserva(data) {
-      let publicFields = [
+      let requiredFields = [
         'asistencia',
         'asiste',
         'numero_invitados',
@@ -250,8 +247,26 @@ service cloud.firestore {
         'createdAt',
         'updatedAt'
       ];
-      return hasRequiredFields(publicFields) &&
-        hasOnlyAllowedFields(publicFields) &&
+      let allowedFields = [
+        'asistencia',
+        'asiste',
+        'numero_invitados',
+        'nombres',
+        'invitados',
+        'telefono',
+        'observaciones',
+        'detalles',
+        'cancion',
+        'origen',
+        'fecha',
+        'createdAt',
+        'updatedAt',
+        'deviceId',
+        'numeroEnvioDispositivo',
+        'eliminada'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
         data.asistencia in ['Sí asisten', 'No asisten'] &&
         data.asiste is bool &&
         data.numero_invitados is int &&
@@ -270,7 +285,10 @@ service cloud.firestore {
         data.origen == 'web' &&
         isBoundedString(data.fecha, 1, 60) &&
         isRecentClientMs(data.createdAt) &&
-        isRecentClientMs(data.updatedAt);
+        isRecentClientMs(data.updatedAt) &&
+        isValidOptionalString(data, 'deviceId', 0, 128) &&
+        (!('numeroEnvioDispositivo' in data) || (data.numeroEnvioDispositivo is int && data.numeroEnvioDispositivo >= 1 && data.numeroEnvioDispositivo <= 1000)) &&
+        (!('eliminada' in data) || (data.eliminada is bool && data.eliminada == false));
     }
 
     function isValidAdminInvitado(inv) {
@@ -344,7 +362,7 @@ service cloud.firestore {
         (listVal.size() <= 19 || isValidNoAsisteMesa(listVal[19]));
     }
 
-    // Validator for admin create and update (covers full manual edits and partial seating updates).
+    // Validator for admin create and update (covers full manual edits, soft-delete/restore, and partial seating updates).
     function isValidAdminReserva(data) {
       let allowedFields = [
         'asistencia',
@@ -360,6 +378,10 @@ service cloud.firestore {
         'fecha',
         'createdAt',
         'updatedAt',
+        'deviceId',
+        'numeroEnvioDispositivo',
+        'eliminada',
+        'eliminadaAt',
         'mesa',
         'notasInternas',
         'noAsistenMesas'
@@ -381,6 +403,10 @@ service cloud.firestore {
         isValidOptionalString(data, 'cancion', 0, 300) &&
         isValidOptionalString(data, 'origen', 0, 50) &&
         isValidOptionalString(data, 'fecha', 0, 100) &&
+        isValidOptionalString(data, 'deviceId', 0, 128) &&
+        (!('numeroEnvioDispositivo' in data) || (data.numeroEnvioDispositivo is int && data.numeroEnvioDispositivo >= 1 && data.numeroEnvioDispositivo <= 1000)) &&
+        (!('eliminada' in data) || data.eliminada is bool) &&
+        (!('eliminadaAt' in data) || data.eliminadaAt == null || (data.eliminadaAt is number && data.eliminadaAt >= 0)) &&
         isValidOptionalString(data, 'mesa', 0, 500) &&
         isValidOptionalString(data, 'notasInternas', 0, 2000) &&
         (!('noAsistenMesas' in data) || isValidNoAsistenMesasList(data.noAsistenMesas)) &&

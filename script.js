@@ -1950,6 +1950,9 @@ function normalizarMesa(id, data = {}) {
         .filter(m => m.nombre !== "");
 
     const ordenNum = Number(data.orden);
+    const ordenAsientos = Array.isArray(data.ordenAsientos)
+        ? data.ordenAsientos.map(k => String(k || "").trim()).filter(Boolean)
+        : [];
     return {
         id,
         nombre: String(data.nombre || "Mesa").trim(),
@@ -1958,6 +1961,7 @@ function normalizarMesa(id, data = {}) {
         tipo: data.tipo === "imperial" ? "imperial" : "redonda",
         nota: String(data.nota || "").trim(),
         miembrosPrevistos,
+        ordenAsientos,
         createdAt: data.createdAt || 0,
         updatedAt: data.updatedAt || 0
     };
@@ -2117,6 +2121,65 @@ function normalizarReserva(id, data) {
 }
 
 /**
+ * Devuelve una clave única y estable para identificar un asiento dentro de una mesa
+ * y poder guardar su orden personalizado.
+ */
+function obtenerClaveAsiento(asiento) {
+    if (!asiento) return "";
+    if (asiento.esReserva && asiento.reservaId) {
+        return `res:${asiento.reservaId}:${asiento.guestIndex}`;
+    }
+    if (asiento.esMiembroPrevisto && asiento.miembroPrevistoId) {
+        return `mp:${asiento.miembroPrevistoId}`;
+    }
+    if (asiento.esBajaExplicita && asiento.reservaId) {
+        return `baja:${asiento.reservaId}:${asiento.bajaIndex}`;
+    }
+    return "";
+}
+
+/**
+ * Ordena los asientos de una mesa respetando el orden personalizado (ordenAsientos) para
+ * los comensales activos (confirmado / pendiente). Los nuevos asientos no incluidos aún en
+ * ordenAsientos se añaden al final (confirmados antes que pendientes), y las bajas ("no-asiste")
+ * permanecen siempre debajo.
+ */
+function ordenarAsientosDeMesa(asientos, ordenAsientos = []) {
+    const ordenPrioridad = { "confirmado": 1, "pendiente": 2, "no-asiste": 3 };
+    const posicionMap = new Map();
+    if (Array.isArray(ordenAsientos)) {
+        ordenAsientos.forEach((clave, idx) => {
+            if (clave && !posicionMap.has(clave)) {
+                posicionMap.set(clave, idx);
+            }
+        });
+    }
+
+    return asientos
+        .map((asiento, originalIdx) => ({ asiento, originalIdx }))
+        .sort((x, y) => {
+            const a = x.asiento;
+            const b = y.asiento;
+            const aEsBaja = a.tipoAsiento === "no-asiste";
+            const bEsBaja = b.tipoAsiento === "no-asiste";
+            if (aEsBaja !== bEsBaja) return aEsBaja ? 1 : -1;
+
+            if (!aEsBaja && posicionMap.size > 0) {
+                const posA = posicionMap.get(obtenerClaveAsiento(a));
+                const posB = posicionMap.get(obtenerClaveAsiento(b));
+                const tieneA = posA !== undefined;
+                const tieneB = posB !== undefined;
+                if (tieneA && tieneB) return posA - posB;
+                if (tieneA !== tieneB) return tieneA ? -1 : 1;
+            }
+
+            const prioDiff = (ordenPrioridad[a.tipoAsiento] || 9) - (ordenPrioridad[b.tipoAsiento] || 9);
+            return prioDiff !== 0 ? prioDiff : x.originalIdx - y.originalIdx;
+        })
+        .map(item => item.asiento);
+}
+
+/**
  * Calcula la distribución de mesas de forma 100 % controlada por las novias (sin auto-emparejar nombres):
  * - Las reservas de la web entran SIEMPRE en "Pendientes de mesa" hasta que las novias las ubiquen o vinculen.
  * - "Confirmado": invitados de reservas asignados manualmente a la mesa por las novias (o miembros marcados como Confirmado).
@@ -2158,6 +2221,7 @@ function calcularDistribucionMesas(mesasBase, reservas) {
             tipo: "redonda",
             nota: "Detectada desde reservas",
             miembrosPrevistos: [],
+            ordenAsientos: [],
             esVirtual: true,
             asientos: []
         };
@@ -2316,6 +2380,7 @@ function calcularDistribucionMesas(mesasBase, reservas) {
     let totalNoAsistenEnMesa = 0;
 
     mesasCalc.forEach(m => {
+        m.asientos = ordenarAsientosDeMesa(m.asientos, m.ordenAsientos);
         m.confirmadosCount = m.asientos.filter(a => a.tipoAsiento === "confirmado").length;
         m.pendientesCount = m.asientos.filter(a => a.tipoAsiento === "pendiente").length;
         m.noAsistenCount = m.asientos.filter(a => a.tipoAsiento === "no-asiste").length;
@@ -3918,10 +3983,10 @@ function generarCroquisVisualMesaHTML(mesa) {
             textoSilla = obtenerInicialesPersona(asiento.nombre);
             if (asiento.tipoAsiento === "confirmado") {
                 claseEstado = "chair-confirmado";
-                tooltip = `✅ Confirmado: ${asiento.nombre}`;
+                tooltip = `Silla ${idx + 1} · ✅ Confirmado: ${asiento.nombre}`;
             } else {
                 claseEstado = "chair-pendiente";
-                tooltip = `⏳ FALTA POR CONFIRMAR: ${asiento.nombre}`;
+                tooltip = `Silla ${idx + 1} · ⏳ FALTA POR CONFIRMAR: ${asiento.nombre}`;
             }
         }
 
@@ -4214,24 +4279,60 @@ function renderizarVistaMesas() {
             ? `⚠️ ${m.ocupadosActivos}/${m.capacidad} (+${m.exceso})`
             : `${m.ocupadosActivos}/${m.capacidad} plazas`;
 
-        // Ordenar visualmente asientos: Confirmados -> Falta por confirmar -> No asisten
-        const ordenPrioridad = { "confirmado": 1, "pendiente": 2, "no-asiste": 3 };
-        const asientosOrdenados = [...m.asientos].sort(
-            (a, b) => (ordenPrioridad[a.tipoAsiento] || 9) - (ordenPrioridad[b.tipoAsiento] || 9)
-        );
+        // m.asientos ya viene ordenado con el orden personalizado (o Confirmados -> Pendientes -> No asisten por defecto)
+        const asientosOrdenados = m.asientos;
+        const asientosActivosTotal = asientosOrdenados.filter(a => a.tipoAsiento !== "no-asiste").length;
+        const puedeReordenarAsientos = !m.esVirtual && asientosActivosTotal > 1;
+
+        const construirControlesOrdenHTML = (claveAsiento, idxActivo) => {
+            if (!puedeReordenarAsientos || !claveAsiento) return "";
+            return `
+                <div class="seat-order-btns" aria-label="Cambiar ubicación dentro de la mesa">
+                    <button type="button"
+                            class="seat-mini-btn seat-move-order-btn btn-seat-up"
+                            data-mesa-id="${escaparAtributo(m.id)}"
+                            data-seat-key="${escaparAtributo(claveAsiento)}"
+                            ${idxActivo === 0 ? "disabled" : ""}
+                            title="Mover una posición arriba en esta mesa"
+                            aria-label="Mover una posición arriba en esta mesa">
+                        <i class="ph ph-arrow-up"></i>
+                    </button>
+                    <button type="button"
+                            class="seat-mini-btn seat-move-order-btn btn-seat-down"
+                            data-mesa-id="${escaparAtributo(m.id)}"
+                            data-seat-key="${escaparAtributo(claveAsiento)}"
+                            ${idxActivo === asientosActivosTotal - 1 ? "disabled" : ""}
+                            title="Mover una posición abajo en esta mesa"
+                            aria-label="Mover una posición abajo en esta mesa">
+                        <i class="ph ph-arrow-down"></i>
+                    </button>
+                </div>
+            `;
+        };
+
+        const construirAsaArrastreHTML = (claveAsiento) => {
+            if (!puedeReordenarAsientos || !claveAsiento) return "";
+            return `<span class="seat-drag-handle" title="Arrastra para cambiar de ubicación en esta mesa" aria-hidden="true"><i class="ph ph-dots-six-vertical"></i></span>`;
+        };
 
         let numSillaActiva = 0;
         const filasAsientosHtml = asientosOrdenados.length === 0
             ? `<div class="mesa-seats-empty">Mesa vacía. Anotad abajo a quién tenéis pensado sentar aquí o asignad invitados pendientes.</div>`
             : asientosOrdenados.map(asiento => {
                 if (asiento.tipoAsiento === "confirmado") {
+                    const idxActivo = numSillaActiva;
                     numSillaActiva++;
+                    const claveAsiento = obtenerClaveAsiento(asiento);
+                    const dragAttrs = puedeReordenarAsientos && claveAsiento
+                        ? `draggable="true" data-mesa-id="${escaparAtributo(m.id)}" data-seat-key="${escaparAtributo(claveAsiento)}"`
+                        : "";
 
                     // Caso A: Persona prevista marcada manualmente como Confirmado por las novias
                     if (asiento.esMiembroPrevisto) {
                         return `
-                            <div class="seat-row is-confirmado">
+                            <div class="seat-row is-confirmado ${puedeReordenarAsientos ? "is-reorderable" : ""}" ${dragAttrs}>
                                 <div class="seat-main-info">
+                                    ${construirAsaArrastreHTML(claveAsiento)}
                                     <span class="seat-num">${numSillaActiva}</span>
                                     <div class="seat-person-details">
                                         <span class="seat-person-name">${escaparHTML(asiento.nombre)}</span>
@@ -4241,6 +4342,7 @@ function renderizarVistaMesas() {
                                     </div>
                                 </div>
                                 <div class="seat-right-controls">
+                                    ${construirControlesOrdenHTML(claveAsiento, idxActivo)}
                                     <span class="seat-status-pill confirmado">✓ Confirmado</span>
                                     ${generarSelectorOrganizarMpHTML(m.id, asiento.miembroPrevistoId, "confirmado")}
                                     <button type="button"
@@ -4277,8 +4379,9 @@ function renderizarVistaMesas() {
                     }).join("");
 
                     return `
-                        <div class="seat-row is-confirmado">
+                        <div class="seat-row is-confirmado ${puedeReordenarAsientos ? "is-reorderable" : ""}" ${dragAttrs}>
                             <div class="seat-main-info">
+                                ${construirAsaArrastreHTML(claveAsiento)}
                                 <span class="seat-num">${numSillaActiva}</span>
                                 <div class="seat-person-details">
                                     <span class="seat-person-name">${escaparHTML(asiento.nombre)}${aliasTagHtml}</span>
@@ -4290,6 +4393,7 @@ function renderizarVistaMesas() {
                                 </div>
                             </div>
                             <div class="seat-right-controls">
+                                ${construirControlesOrdenHTML(claveAsiento, idxActivo)}
                                 <span class="seat-status-pill confirmado">✓ Confirmado</span>
                                 <select class="seat-move-select"
                                         data-reserva-id="${escaparAtributo(asiento.reservaId)}"
@@ -4310,10 +4414,16 @@ function renderizarVistaMesas() {
                 }
 
                 if (asiento.tipoAsiento === "pendiente") {
+                    const idxActivo = numSillaActiva;
                     numSillaActiva++;
+                    const claveAsiento = obtenerClaveAsiento(asiento);
+                    const dragAttrs = puedeReordenarAsientos && claveAsiento
+                        ? `draggable="true" data-mesa-id="${escaparAtributo(m.id)}" data-seat-key="${escaparAtributo(claveAsiento)}"`
+                        : "";
                     return `
-                        <div class="seat-row is-pendiente">
+                        <div class="seat-row is-pendiente ${puedeReordenarAsientos ? "is-reorderable" : ""}" ${dragAttrs}>
                             <div class="seat-main-info">
+                                ${construirAsaArrastreHTML(claveAsiento)}
                                 <span class="seat-num">${numSillaActiva}</span>
                                 <div class="seat-person-details">
                                     <span class="seat-person-name">${escaparHTML(asiento.nombre)}</span>
@@ -4323,6 +4433,7 @@ function renderizarVistaMesas() {
                                 </div>
                             </div>
                             <div class="seat-right-controls">
+                                ${construirControlesOrdenHTML(claveAsiento, idxActivo)}
                                 <span class="seat-status-pill pendiente">⏳ FALTA POR CONFIRMAR</span>
                                 ${generarSelectorOrganizarMpHTML(m.id, asiento.miembroPrevistoId, "pendiente")}
                                 <button type="button"
@@ -4496,6 +4607,106 @@ function renderizarVistaMesas() {
             });
         });
 
+        // Eventos para personalizar el orden de los invitados dentro de la misma mesa (flechas ↑/↓ y arrastrar/soltar)
+        card.querySelectorAll(".btn-seat-up").forEach(btn => {
+            btn.addEventListener("click", function () {
+                moverOrdenAsientoEnMesa(
+                    this.getAttribute("data-mesa-id"),
+                    this.getAttribute("data-seat-key"),
+                    -1
+                );
+            });
+        });
+
+        card.querySelectorAll(".btn-seat-down").forEach(btn => {
+            btn.addEventListener("click", function () {
+                moverOrdenAsientoEnMesa(
+                    this.getAttribute("data-mesa-id"),
+                    this.getAttribute("data-seat-key"),
+                    1
+                );
+            });
+        });
+
+        const filasArrastrables = card.querySelectorAll(".seat-row.is-reorderable");
+        if (filasArrastrables.length > 1) {
+            let estadoArrastre = null;
+            let bloqueoDragPorControl = false;
+
+            const limpiarClasesArrastre = () => {
+                filasArrastrables.forEach(f => {
+                    f.classList.remove("is-dragging", "drag-over-top", "drag-over-bottom");
+                });
+            };
+
+            filasArrastrables.forEach(fila => {
+                fila.addEventListener("pointerdown", (e) => {
+                    bloqueoDragPorControl = Boolean(e.target.closest("button, select, input, option, a"));
+                });
+
+                fila.addEventListener("dragstart", (e) => {
+                    if (bloqueoDragPorControl) {
+                        e.preventDefault();
+                        return;
+                    }
+                    const mesaId = fila.getAttribute("data-mesa-id");
+                    const seatKey = fila.getAttribute("data-seat-key");
+                    if (!mesaId || !seatKey) {
+                        e.preventDefault();
+                        return;
+                    }
+                    estadoArrastre = { mesaId, seatKey };
+                    fila.classList.add("is-dragging");
+                    if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", seatKey);
+                    }
+                });
+
+                fila.addEventListener("dragover", (e) => {
+                    if (!estadoArrastre) return;
+                    const targetMesaId = fila.getAttribute("data-mesa-id");
+                    const targetKey = fila.getAttribute("data-seat-key");
+                    if (targetMesaId !== estadoArrastre.mesaId || targetKey === estadoArrastre.seatKey) return;
+
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+
+                    const rect = fila.getBoundingClientRect();
+                    const insertAfter = e.clientY > rect.top + rect.height / 2;
+                    filasArrastrables.forEach(f => f.classList.remove("drag-over-top", "drag-over-bottom"));
+                    fila.classList.add(insertAfter ? "drag-over-bottom" : "drag-over-top");
+                });
+
+                fila.addEventListener("dragleave", (e) => {
+                    if (!fila.contains(e.relatedTarget)) {
+                        fila.classList.remove("drag-over-top", "drag-over-bottom");
+                    }
+                });
+
+                fila.addEventListener("drop", (e) => {
+                    if (!estadoArrastre) return;
+                    const targetMesaId = fila.getAttribute("data-mesa-id");
+                    const targetKey = fila.getAttribute("data-seat-key");
+                    const { mesaId, seatKey } = estadoArrastre;
+                    const rect = fila.getBoundingClientRect();
+                    const insertAfter = e.clientY > rect.top + rect.height / 2;
+                    limpiarClasesArrastre();
+                    estadoArrastre = null;
+
+                    if (targetMesaId !== mesaId || !targetKey || targetKey === seatKey) return;
+                    e.preventDefault();
+                    reordenarAsientoEnMesa(mesaId, seatKey, targetKey, insertAfter);
+                });
+
+                fila.addEventListener("dragend", () => {
+                    limpiarClasesArrastre();
+                    estadoArrastre = null;
+                    bloqueoDragPorControl = false;
+                });
+            });
+        }
+
         // Eventos de organización manual de personas previstas (cambiar estado o vincular con reserva)
         card.querySelectorAll(".seat-mp-organize-select").forEach(sel => {
             sel.addEventListener("change", function () {
@@ -4655,12 +4866,20 @@ async function vincularMiembroPrevistoConInvitado(mesaId, mpId, reservaId, guest
 
         const nuevosMp = mesa.miembrosPrevistos.filter(item => item.id !== mpId);
         const mesaResumen = resumirMesasDeInvitados(listaInv);
+        const claveAnteriorMp = `mp:${mpId}`;
+        const claveNuevaRes = `res:${reserva.id}:${guestIndex}`;
+        const updateMesaPayload = {
+            miembrosPrevistos: nuevosMp,
+            updatedAt: Date.now()
+        };
+        if (Array.isArray(mesa.ordenAsientos) && mesa.ordenAsientos.includes(claveAnteriorMp)) {
+            updateMesaPayload.ordenAsientos = mesa.ordenAsientos.map(k =>
+                k === claveAnteriorMp ? claveNuevaRes : k
+            );
+        }
 
         await Promise.all([
-            updateDoc(doc(db, mesasCollection, mesa.id), {
-                miembrosPrevistos: nuevosMp,
-                updatedAt: Date.now()
-            }),
+            updateDoc(doc(db, mesasCollection, mesa.id), updateMesaPayload),
             updateDoc(doc(db, reservasCollection, reserva.id), {
                 invitados: listaInv,
                 mesa: mesaResumen,
@@ -4899,6 +5118,80 @@ async function quitarBajaDeMesa({ mesaId, mesaNombre, mpId, reservaId, esBajaExp
         console.error("Error quitando baja de mesa:", err);
         mostrarToast("No se pudo actualizar la mesa", "error");
     }
+}
+
+/**
+ * Guarda de forma optimista en Firestore el orden personalizado de los asientos activos de una mesa.
+ */
+async function guardarOrdenAsientosMesa(mesaId, nuevoOrden) {
+    const mesa = todasLasMesas.find(m => m.id === mesaId);
+    if (!mesa || !Array.isArray(nuevoOrden)) return;
+
+    const ordenPrevio = Array.isArray(mesa.ordenAsientos) ? [...mesa.ordenAsientos] : [];
+    const ordenLimpio = [...new Set(nuevoOrden.map(k => String(k || "").trim()).filter(Boolean))];
+
+    // Actualización optimista para que mover varias posiciones seguidas sea instantáneo
+    mesa.ordenAsientos = ordenLimpio;
+    recalcularYActualizarTodo();
+
+    try {
+        const { db, mesasCollection } = await obtenerFirestore();
+        await updateDoc(doc(db, mesasCollection, mesaId), {
+            ordenAsientos: ordenLimpio,
+            updatedAt: Date.now()
+        });
+    } catch (err) {
+        console.error("Error reordenando invitados en mesa:", err);
+        mesa.ordenAsientos = ordenPrevio;
+        recalcularYActualizarTodo();
+        mostrarToast("No se pudo guardar el nuevo orden de la mesa", "error");
+    }
+}
+
+/**
+ * Obtiene las claves actuales de los asientos activos (confirmados y pendientes) de una mesa en su orden actual.
+ */
+function obtenerClavesAsientosActivosMesa(mesaId) {
+    const mesaCalc = distribucionActual && distribucionActual.mesasPorId
+        ? distribucionActual.mesasPorId.get(mesaId)
+        : null;
+    if (!mesaCalc) return [];
+    return mesaCalc.asientos
+        .filter(a => a.tipoAsiento !== "no-asiste")
+        .map(obtenerClaveAsiento)
+        .filter(Boolean);
+}
+
+/**
+ * Mueve hacia arriba (-1) o abajo (+1) la ubicación de un invitado dentro de su mesa.
+ */
+async function moverOrdenAsientoEnMesa(mesaId, seatKey, direccion) {
+    if (!mesaId || !seatKey) return;
+    const claves = obtenerClavesAsientosActivosMesa(mesaId);
+    const idx = claves.indexOf(seatKey);
+    const nuevoIdx = idx + direccion;
+    if (idx === -1 || nuevoIdx < 0 || nuevoIdx >= claves.length) return;
+
+    const [movido] = claves.splice(idx, 1);
+    claves.splice(nuevoIdx, 0, movido);
+    await guardarOrdenAsientosMesa(mesaId, claves);
+}
+
+/**
+ * Mueve un invitado a la posición exacta antes o después de otro invitado dentro de la misma mesa (arrastrar/soltar).
+ */
+async function reordenarAsientoEnMesa(mesaId, fromKey, toKey, insertAfter = false) {
+    if (!mesaId || !fromKey || !toKey || fromKey === toKey) return;
+    const claves = obtenerClavesAsientosActivosMesa(mesaId);
+    const fromIdx = claves.indexOf(fromKey);
+    if (fromIdx === -1 || !claves.includes(toKey)) return;
+
+    const [movido] = claves.splice(fromIdx, 1);
+    let targetIdx = claves.indexOf(toKey);
+    if (targetIdx === -1) return;
+    if (insertAfter) targetIdx++;
+    claves.splice(targetIdx, 0, movido);
+    await guardarOrdenAsientosMesa(mesaId, claves);
 }
 
 /**
@@ -5414,7 +5707,6 @@ function ejecutarAutoTablePDF(doc, opciones) {
 function prepararDatosExportacionMesas(distribucion = distribucionActual) {
     if (!distribucion) return null;
 
-    const ordenPrioridad = { "confirmado": 1, "pendiente": 2, "no-asiste": 3 };
     const alergiasDetalle = [];
 
     let confirmadosEnMesas = 0;
@@ -5425,8 +5717,7 @@ function prepararDatosExportacionMesas(distribucion = distribucionActual) {
 
     const mesasDetalle = distribucion.mesas.map(m => {
         const asientosActivos = m.asientos
-            .filter(a => a.tipoAsiento === "confirmado" || a.tipoAsiento === "pendiente")
-            .sort((a, b) => (ordenPrioridad[a.tipoAsiento] || 9) - (ordenPrioridad[b.tipoAsiento] || 9));
+            .filter(a => a.tipoAsiento === "confirmado" || a.tipoAsiento === "pendiente");
 
         let confirmadosMesa = 0;
         let pendientesMesa = 0;
@@ -5810,7 +6101,7 @@ function imprimirFallbackPDF(tituloDocumento, datos, incluirMenus) {
                     <td>${escaparHTML(c.nombre)}</td>
                     <td>${escaparHTML(c.estadoEtiqueta)}</td>
                     <td style="font-weight:600;">${escaparHTML(c.menuEtiqueta)}</td>
-                    <td style="${c.tieneAlergia ? "color:#b91c1c;font-weight:700;" : ""}">${escaparHTML(c.alergiaEtiqueta)}${c.observaciones ? " · " + escaparHTML(c.observaciones) : ""}</td>
+                    <td style="${c.tieneAlergia ? "color:#b91c1c;font-weight:700;" : ""}">${escaparHTML(c.alergiaEtiqueta)}</td>
                    </tr>`
                 : `<tr>
                     <td style="text-align:center;font-weight:700;">${c.silla}</td>
@@ -5829,7 +6120,7 @@ function imprimirFallbackPDF(tituloDocumento, datos, incluirMenus) {
                 <table>
                     <thead>
                         ${incluirMenus
-                            ? "<tr><th>#</th><th>Comensal</th><th>Estado</th><th>Menú</th><th>Alergias / Observaciones</th></tr>"
+                            ? "<tr><th>#</th><th>Comensal</th><th>Estado</th><th>Menú</th><th>Alergias</th></tr>"
                             : "<tr><th>#</th><th>Invitado</th><th>Estado</th></tr>"}
                     </thead>
                     <tbody>${filas}</tbody>
@@ -6205,14 +6496,13 @@ async function exportarMesasConMenusPDF(botonEl = null) {
             ejecutarAutoTablePDF(doc, {
                 startY: cursorY + 4.5,
                 margin: { left: 14, right: 14 },
-                head: [["Mesa", "Silla", "Nombre del Comensal", "Menú", "Alergia / Intolerancia Declarada", "Observaciones"]],
+                head: [["Mesa", "Silla", "Nombre del Comensal", "Menú", "Alergia / Intolerancia Declarada"]],
                 body: datos.alergiasDetalle.map(al => [
                     limpiarTextoPDF(al.mesaNombre),
                     limpiarTextoPDF(al.silla),
                     limpiarTextoPDF(al.nombre),
                     limpiarTextoPDF(al.menuEtiqueta),
-                    limpiarTextoPDF(al.alergia),
-                    limpiarTextoPDF(al.observaciones || "-")
+                    limpiarTextoPDF(al.alergia)
                 ]),
                 theme: "grid",
                 styles: {
@@ -6230,12 +6520,11 @@ async function exportarMesasConMenusPDF(botonEl = null) {
                     fontSize: 7.6
                 },
                 columnStyles: {
-                    0: { cellWidth: 34, fontStyle: "bold" },
-                    1: { cellWidth: 11, halign: "center", fontStyle: "bold" },
-                    2: { cellWidth: 46, fontStyle: "bold" },
-                    3: { cellWidth: 24, halign: "center" },
-                    4: { cellWidth: 41, fontStyle: "bold", textColor: [153, 27, 27], fillColor: [254, 242, 242] },
-                    5: { cellWidth: 26 }
+                    0: { cellWidth: 38, fontStyle: "bold" },
+                    1: { cellWidth: 12, halign: "center", fontStyle: "bold" },
+                    2: { cellWidth: 55, fontStyle: "bold" },
+                    3: { cellWidth: 27, halign: "center" },
+                    4: { cellWidth: 50, fontStyle: "bold", textColor: [153, 27, 27], fillColor: [254, 242, 242] }
                 }
             });
 
@@ -6297,21 +6586,20 @@ async function exportarMesasConMenusPDF(botonEl = null) {
                 }
 
                 const filasComensales = m.comensales.length === 0
-                    ? [["-", "Mesa vacía (sin comensales asignados)", "-", "-", "-", "-"]]
+                    ? [["-", "Mesa vacía (sin comensales asignados)", "-", "-", "-"]]
                     : m.comensales.map(c => [
                         String(c.silla),
                         limpiarTextoPDF(c.nombre),
                         limpiarTextoPDF(c.estadoEtiqueta),
                         limpiarTextoPDF(c.menuEtiqueta),
-                        limpiarTextoPDF(c.alergiaEtiqueta),
-                        limpiarTextoPDF(c.observaciones || "-")
+                        limpiarTextoPDF(c.alergiaEtiqueta)
                     ]);
 
                 ejecutarAutoTablePDF(doc, {
                     startY: cursorY,
                     margin: { left: 14, right: 14 },
                     tableWidth: 182,
-                    head: [["Silla", "Nombre del Comensal", "Estado", "Menú", "Alergias / Intolerancias", "Observaciones"]],
+                    head: [["Silla", "Nombre del Comensal", "Estado", "Menú", "Alergias / Intolerancias"]],
                     body: filasComensales,
                     theme: "grid",
                     styles: {
@@ -6329,12 +6617,11 @@ async function exportarMesasConMenusPDF(botonEl = null) {
                         fontSize: 7.5
                     },
                     columnStyles: {
-                        0: { cellWidth: 10, halign: "center", fontStyle: "bold" },
-                        1: { cellWidth: 56, fontStyle: "bold" },
-                        2: { cellWidth: 25, halign: "center" },
-                        3: { cellWidth: 27, halign: "center", fontStyle: "bold" },
-                        4: { cellWidth: 38 },
-                        5: { cellWidth: 26 }
+                        0: { cellWidth: 11, halign: "center", fontStyle: "bold" },
+                        1: { cellWidth: 67, fontStyle: "bold" },
+                        2: { cellWidth: 27, halign: "center" },
+                        3: { cellWidth: 29, halign: "center", fontStyle: "bold" },
+                        4: { cellWidth: 48 }
                     },
                     didParseCell(data) {
                         if (data.section !== "body") return;
@@ -6392,18 +6679,24 @@ async function exportarMesasConMenusPDF(botonEl = null) {
             ejecutarAutoTablePDF(doc, {
                 startY: cursorY + 5.5,
                 margin: { left: 14, right: 14 },
-                head: [["#", "Nombre del Comensal", "Menú", "Alergias / Intolerancias", "Observaciones", "Reserva"]],
+                head: [["#", "Nombre del Comensal", "Menú", "Alergias / Intolerancias", "Reserva"]],
                 body: datos.pendientesSinMesa.map((p, idx) => [
                     String(idx + 1),
                     limpiarTextoPDF(p.nombre),
                     limpiarTextoPDF(p.menuEtiqueta),
                     limpiarTextoPDF(p.alergiaEtiqueta),
-                    limpiarTextoPDF(p.observaciones || "-"),
                     limpiarTextoPDF(p.grupoReserva)
                 ]),
                 theme: "grid",
                 styles: { font: "helvetica", fontSize: 7.9, cellPadding: 2 },
                 headStyles: { fillColor: [217, 119, 6], textColor: [255, 255, 255], fontStyle: "bold" },
+                columnStyles: {
+                    0: { cellWidth: 10, halign: "center", fontStyle: "bold" },
+                    1: { cellWidth: 52, fontStyle: "bold" },
+                    2: { cellWidth: 26, halign: "center" },
+                    3: { cellWidth: 44 },
+                    4: { cellWidth: 50 }
+                },
                 didParseCell(data) {
                     if (data.section !== "body") return;
                     const p = datos.pendientesSinMesa[data.row.index];

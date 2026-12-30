@@ -3917,6 +3917,65 @@ footer p {
   border: 1px solid #e2e8f0;
   background: #f8fafc;
   flex-wrap: wrap;
+  position: relative;
+  transition: opacity 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.seat-row.is-reorderable {
+  cursor: grab;
+}
+
+.seat-row.is-reorderable:active {
+  cursor: grabbing;
+}
+
+.seat-row.is-dragging {
+  opacity: 0.48;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+
+.seat-row.drag-over-top {
+  box-shadow: 0 -3px 0 0 #833441;
+  border-top-color: #833441;
+}
+
+.seat-row.drag-over-bottom {
+  box-shadow: 0 3px 0 0 #833441;
+  border-bottom-color: #833441;
+}
+
+.seat-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  font-size: 0.95rem;
+  flex-shrink: 0;
+  margin-right: -3px;
+  cursor: grab;
+  transition: color 0.15s ease;
+}
+
+.seat-row.is-reorderable:hover .seat-drag-handle {
+  color: #833441;
+}
+
+.seat-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.seat-mini-btn.seat-move-order-btn {
+  width: 24px;
+  height: 24px;
+  font-size: 0.78rem;
+}
+
+.seat-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .seat-row.is-confirmado {

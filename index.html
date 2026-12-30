@@ -31,7 +31,7 @@
     <!-- Phosphor Icons (Librería moderna de iconos) -->
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
-    <link rel="stylesheet" href="style.css?v=12">
+    <link rel="stylesheet" href="style.css?v=14">
 </head>
 
 <body>
@@ -1016,10 +1016,19 @@
                     <label class="app-form-label" for="mesa-nota-input">
                         <i class="ph ph-map-pin-line"></i> Nota o ubicación en el salón (Opcional)
                     </label>
-                    <div class="input-group" style="margin-bottom: 0;">
+                    <div class="input-group" style="margin-bottom: 14px;">
                         <i class="ph ph-note"></i>
                         <input type="text" id="mesa-nota-input"
-                            placeholder="Ej: Junto a las novias, cerca de pista de baile, 1 trona...">
+                            placeholder="Ej: Junto a las novias, cerca de pista de baile...">
+                    </div>
+
+                    <label class="app-form-label" for="mesa-observacion-catering-input">
+                        <i class="ph ph-clipboard-text"></i> Observación para el catering (Opcional · visible en el PDF)
+                    </label>
+                    <div class="input-group textarea-group" style="margin-bottom: 0;">
+                        <i class="ph ph-warning-circle"></i>
+                        <textarea id="mesa-observacion-catering-input" rows="3" maxlength="800"
+                            placeholder="Ej: 1 trona para bebé, servir primero el menú infantil, 2 platos sin sal, dejar hueco para silla de ruedas..."></textarea>
                     </div>
                 </div>
 
@@ -1209,7 +1218,7 @@
     </audio>
 
     <!-- Inicialización de Firebase v13.2.0 + Lógica de la aplicación -->
-    <script type="module" src="script.js?v=17"></script>
+    <script type="module" src="script.js?v=18"></script>
 
 </body>
 

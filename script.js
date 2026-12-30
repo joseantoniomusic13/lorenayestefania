@@ -1322,6 +1322,7 @@ const mesaNombreInput = document.getElementById("mesa-nombre-input");
 const mesaOrdenInput = document.getElementById("mesa-orden-input");
 const mesaCapacidadInput = document.getElementById("mesa-capacidad-input");
 const mesaNotaInput = document.getElementById("mesa-nota-input");
+const mesaObservacionCateringInput = document.getElementById("mesa-observacion-catering-input");
 const mesaInvitadosInicialesWrap = document.getElementById("mesa-invitados-iniciales-wrap");
 const mesaInvitadosInicialesInput = document.getElementById("mesa-invitados-iniciales");
 const modalMesaTitle = document.getElementById("modal-mesa-title");
@@ -1960,6 +1961,7 @@ function normalizarMesa(id, data = {}) {
         capacidad: Math.max(1, parseInt(data.capacidad, 10) || 10),
         tipo: data.tipo === "imperial" ? "imperial" : "redonda",
         nota: String(data.nota || "").trim(),
+        observacionCatering: String(data.observacionCatering || "").trim(),
         miembrosPrevistos,
         ordenAsientos,
         createdAt: data.createdAt || 0,
@@ -2220,6 +2222,7 @@ function calcularDistribucionMesas(mesasBase, reservas) {
             capacidad: 10,
             tipo: "redonda",
             nota: "Detectada desde reservas",
+            observacionCatering: "",
             miembrosPrevistos: [],
             ordenAsientos: [],
             esVirtual: true,
@@ -4190,7 +4193,7 @@ function renderizarVistaMesas() {
 
         if (queryNorm) {
             const nombresAsientos = m.asientos.map(a => `${a.nombre} ${a.aliasMesa || ""}`).join(" ");
-            const textoMesa = normalizarTextoBusqueda(`${m.nombre} ${m.nota} ${nombresAsientos}`);
+            const textoMesa = normalizarTextoBusqueda(`${m.nombre} ${m.nota} ${m.observacionCatering || ""} ${nombresAsientos}`);
             if (!textoMesa.includes(queryNorm)) return false;
         }
         return true;
@@ -4572,6 +4575,43 @@ function renderizarVistaMesas() {
             </div>
 
             ${!m.esVirtual ? `
+                <div class="mesa-catering-obs-wrap" data-mesa-id="${escaparAtributo(m.id)}">
+                    <div class="mesa-catering-obs-view">
+                        ${m.observacionCatering ? `
+                            <div class="mesa-catering-obs-card">
+                                <div class="mesa-catering-obs-header">
+                                    <span class="mesa-catering-obs-label">
+                                        <i class="ph ph-clipboard-text"></i> Observación para catering (PDF)
+                                    </span>
+                                    <button type="button" class="mesa-catering-obs-edit-btn" title="Editar observación para el catering">
+                                        <i class="ph ph-pencil-simple"></i> Editar
+                                    </button>
+                                </div>
+                                <div class="mesa-catering-obs-text">${escaparHTML(m.observacionCatering)}</div>
+                            </div>
+                        ` : `
+                            <button type="button" class="mesa-catering-obs-add-btn">
+                                <i class="ph ph-note-pencil"></i>
+                                <span>Añadir observación para el catering (se mostrará en el PDF)</span>
+                            </button>
+                        `}
+                    </div>
+                    <form class="mesa-catering-obs-form" style="display:none;">
+                        <label class="mesa-catering-obs-form-label">
+                            <i class="ph ph-clipboard-text"></i> Observación para el catering (visible en el PDF)
+                        </label>
+                        <textarea class="mesa-catering-obs-textarea" rows="3" maxlength="800"
+                            placeholder="Ej: 1 trona para bebé, servir primero el menú infantil, 2 platos sin sal...">${escaparHTML(m.observacionCatering || "")}</textarea>
+                        <div class="mesa-catering-obs-actions">
+                            <span class="mesa-catering-obs-hint">Deja vacío para borrar</span>
+                            <button type="button" class="app-btn app-btn-secondary btn-sm btn-catering-obs-cancel">Cancelar</button>
+                            <button type="submit" class="app-btn app-btn-primary btn-sm btn-catering-obs-save">
+                                <i class="ph ph-floppy-disk"></i> Guardar
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
                 <form class="mesa-add-member-form" data-mesa-id="${escaparAtributo(m.id)}">
                     <input type="text"
                            class="mesa-add-member-input"
@@ -4596,6 +4636,59 @@ function renderizarVistaMesas() {
         if (btnEdit) btnEdit.addEventListener("click", () => abrirModalEditarMesa(m));
         if (btnDel) btnDel.addEventListener("click", () => confirmarYEliminarMesa(m));
         if (btnVirtualSave) btnVirtualSave.addEventListener("click", () => convertirMesaVirtualEnReal(m.nombre));
+
+        // Eventos inline de observación para el catering (guarda directo en Firestore y sale en el PDF)
+        const cateringObsWrap = card.querySelector(".mesa-catering-obs-wrap");
+        if (cateringObsWrap) {
+            const obsView = cateringObsWrap.querySelector(".mesa-catering-obs-view");
+            const obsForm = cateringObsWrap.querySelector(".mesa-catering-obs-form");
+            const obsTextarea = cateringObsWrap.querySelector(".mesa-catering-obs-textarea");
+            const obsCancelBtn = cateringObsWrap.querySelector(".btn-catering-obs-cancel");
+            const obsSaveBtn = cateringObsWrap.querySelector(".btn-catering-obs-save");
+
+            const abrirEdicionObs = () => {
+                if (obsView) obsView.style.display = "none";
+                if (obsForm) obsForm.style.display = "flex";
+                if (obsTextarea) {
+                    obsTextarea.value = m.observacionCatering || "";
+                    obsTextarea.focus();
+                    obsTextarea.setSelectionRange(obsTextarea.value.length, obsTextarea.value.length);
+                }
+            };
+
+            const cerrarEdicionObs = () => {
+                if (obsForm) obsForm.style.display = "none";
+                if (obsView) obsView.style.display = "block";
+            };
+
+            const triggerAdd = cateringObsWrap.querySelector(".mesa-catering-obs-add-btn");
+            const triggerEdit = cateringObsWrap.querySelector(".mesa-catering-obs-edit-btn");
+            if (triggerAdd) triggerAdd.addEventListener("click", abrirEdicionObs);
+            if (triggerEdit) triggerEdit.addEventListener("click", abrirEdicionObs);
+            if (obsCancelBtn) obsCancelBtn.addEventListener("click", cerrarEdicionObs);
+
+            if (obsTextarea) {
+                obsTextarea.addEventListener("keydown", (ev) => {
+                    if (ev.key === "Escape") {
+                        ev.preventDefault();
+                        cerrarEdicionObs();
+                    } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+                        ev.preventDefault();
+                        if (obsForm) obsForm.requestSubmit();
+                    }
+                });
+            }
+
+            if (obsForm) {
+                obsForm.addEventListener("submit", async (ev) => {
+                    ev.preventDefault();
+                    const texto = obsTextarea ? obsTextarea.value.trim() : "";
+                    if (obsSaveBtn) obsSaveBtn.disabled = true;
+                    const ok = await guardarObservacionCateringMesa(m.id, texto);
+                    if (!ok && obsSaveBtn) obsSaveBtn.disabled = false;
+                });
+            }
+        }
 
         // Eventos de los asientos confirmados de reservas (mover / quitar mesa)
         card.querySelectorAll(".seat-move-select").forEach(sel => {
@@ -5223,6 +5316,41 @@ async function moverOrdenMesa(mesaId, direccion) {
 }
 
 /**
+ * Guarda la observación de una mesa destinada al catering (visible en los PDFs y en la tarjeta).
+ */
+async function guardarObservacionCateringMesa(mesaId, textoObservacion) {
+    const mesa = todasLasMesas.find(m => m.id === mesaId);
+    if (!mesa) return false;
+
+    const previo = String(mesa.observacionCatering || "");
+    const limpio = String(textoObservacion || "").trim().slice(0, 800);
+
+    mesa.observacionCatering = limpio;
+    recalcularYActualizarTodo();
+
+    try {
+        const { db, mesasCollection } = await obtenerFirestore();
+        await updateDoc(doc(db, mesasCollection, mesaId), {
+            observacionCatering: limpio,
+            updatedAt: Date.now()
+        });
+        mostrarToast(
+            limpio
+                ? `Observación de catering guardada en "${mesa.nombre}"`
+                : `Observación de catering eliminada de "${mesa.nombre}"`,
+            "success"
+        );
+        return true;
+    } catch (err) {
+        console.error("Error guardando observación de catering:", err);
+        mesa.observacionCatering = previo;
+        recalcularYActualizarTodo();
+        mostrarToast("No se pudo guardar la observación de catering", "error");
+        return false;
+    }
+}
+
+/**
  * Convierte una mesa detectada en reservas en un documento formal de la colección "mesas".
  */
 async function convertirMesaVirtualEnReal(nombreMesa) {
@@ -5235,6 +5363,7 @@ async function convertirMesaVirtualEnReal(nombreMesa) {
             capacidad: 10,
             tipo: "redonda",
             nota: "",
+            observacionCatering: "",
             miembrosPrevistos: [],
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -5285,6 +5414,7 @@ function abrirModalEditarMesa(mesa) {
     if (mesaOrdenInput) mesaOrdenInput.value = String(mesa.ordenVisual || mesa.orden || 1);
     if (mesaCapacidadInput) mesaCapacidadInput.value = String(mesa.capacidad || 10);
     if (mesaNotaInput) mesaNotaInput.value = mesa.nota || "";
+    if (mesaObservacionCateringInput) mesaObservacionCateringInput.value = mesa.observacionCatering || "";
     if (mesaInvitadosInicialesWrap) mesaInvitadosInicialesWrap.style.display = "none";
 
     const radioTipo = document.getElementById(mesa.tipo === "imperial" ? "mesa-tipo-imperial" : "mesa-tipo-redonda");
@@ -5315,6 +5445,7 @@ if (formMesa) {
         const tipoChecked = formMesa.querySelector('input[name="mesa-tipo"]:checked');
         const tipo = tipoChecked && tipoChecked.value === "imperial" ? "imperial" : "redonda";
         const nota = (mesaNotaInput ? mesaNotaInput.value : "").trim();
+        const observacionCatering = (mesaObservacionCateringInput ? mesaObservacionCateringInput.value : "").trim().slice(0, 800);
 
         const duplicada = todasLasMesas.find(
             m => m.id !== editId && normalizarNombrePersona(m.nombre) === normalizarNombrePersona(nombre)
@@ -5342,6 +5473,7 @@ if (formMesa) {
                     capacidad,
                     tipo,
                     nota,
+                    observacionCatering,
                     updatedAt: Date.now()
                 });
 
@@ -5409,6 +5541,7 @@ if (formMesa) {
                     capacidad,
                     tipo,
                     nota,
+                    observacionCatering,
                     miembrosPrevistos,
                     createdAt: Date.now(),
                     updatedAt: Date.now()
@@ -5541,12 +5674,13 @@ function exportarCroquisMesasCSV() {
         "Menú",
         "Alergias / Intolerancias",
         "Autobús",
-        "Nota Mesa"
+        "Nota Mesa",
+        "Observación Catering"
     ].map(escaparCSV).join(";"));
 
     distribucionActual.mesas.forEach(m => {
         if (m.asientos.length === 0) {
-            filas.push([m.ordenVisual, m.nombre, "MESA VACÍA", "—", "", "", "", m.nota || ""].map(escaparCSV).join(";"));
+            filas.push([m.ordenVisual, m.nombre, "MESA VACÍA", "—", "", "", "", m.nota || "", m.observacionCatering || ""].map(escaparCSV).join(";"));
             return;
         }
         m.asientos.forEach(a => {
@@ -5574,14 +5708,15 @@ function exportarCroquisMesasCSV() {
                 menuTxt,
                 alergiaTxt,
                 busTxt,
-                m.nota || ""
+                m.nota || "",
+                m.observacionCatering || ""
             ].map(escaparCSV).join(";"));
         });
     });
 
     if (distribucionActual.pendientesDeMesa.length > 0) {
         filas.push("");
-        filas.push(["—", "FALTA POR ASIGNAR MESA", "Confirmado (Sin mesa)", "Nombre", "Menú", "Alergias", "Autobús", "Reserva"].map(escaparCSV).join(";"));
+        filas.push(["—", "FALTA POR ASIGNAR MESA", "Confirmado (Sin mesa)", "Nombre", "Menú", "Alergias", "Autobús", "Reserva", ""].map(escaparCSV).join(";"));
         distribucionActual.pendientesDeMesa.forEach(p => {
             const esNino = /ni[ñn]o|beb|infant/i.test(p.inv.menu || "");
             filas.push([
@@ -5592,7 +5727,8 @@ function exportarCroquisMesasCSV() {
                 esNino ? "Niño" : "Adulto",
                 p.inv.tieneAlergia && p.inv.alergia ? p.inv.alergia : "Ninguna",
                 /^s[íi]/i.test(p.inv.bus || "") ? "SÍ" : "No",
-                p.reserva.nombres
+                p.reserva.nombres,
+                ""
             ].map(escaparCSV).join(";"));
         });
     }
@@ -5689,6 +5825,56 @@ function limpiarTextoPDF(valor) {
         .replace(/[^\u0020-\u007E\u00A1-\u00FF]/g, "")
         .replace(/\s+/g, " ")
         .trim();
+}
+
+/**
+ * Dibuja un recuadro resaltado multi-línea con la observación para el catering dentro del PDF.
+ * Devuelve la nueva posición Y tras el recuadro.
+ */
+function dibujarCajaObservacionCateringPDF(doc, texto, cursorY) {
+    const crudo = String(texto || "").trim();
+    if (!crudo) return cursorY;
+
+    const parrafos = crudo.split(/\r?\n/).map(p => limpiarTextoPDF(p)).filter(Boolean);
+    if (parrafos.length === 0) return cursorY;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.6);
+    const maxAnchoTexto = 173;
+    const lineas = [];
+    parrafos.forEach(p => {
+        const partidas = doc.splitTextToSize(p, maxAnchoTexto);
+        partidas.forEach(l => lineas.push(l));
+    });
+
+    const altoLinea = 3.5;
+    const altoCaja = 5.4 + lineas.length * altoLinea + 2.2;
+
+    if (cursorY + altoCaja > 278) {
+        doc.addPage();
+        cursorY = 16;
+    }
+
+    doc.setFillColor(255, 251, 235);
+    doc.setDrawColor(217, 119, 6);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(14, cursorY - 0.3, 182, altoCaja, 1.1, 1.1, "FD");
+
+    // Franja lateral destacada para lectura rápida en cocina/sala
+    doc.setFillColor(217, 119, 6);
+    doc.rect(14, cursorY - 0.3, 1.6, altoCaja, "F");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.1);
+    doc.setTextColor(146, 64, 14);
+    doc.text("OBSERVACIÓN PARA CATERING:", 18.2, cursorY + 3.4);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.6);
+    doc.setTextColor(69, 26, 3);
+    doc.text(lineas, 18.2, cursorY + 7.2);
+
+    return cursorY + altoCaja + 1.4;
 }
 
 function ejecutarAutoTablePDF(doc, opciones) {
@@ -5817,6 +6003,7 @@ function prepararDatosExportacionMesas(distribucion = distribucionActual) {
             formaEtiqueta: m.tipo === "imperial" ? "Imperial" : "Redonda",
             capacidad: m.capacidad,
             nota: m.nota || "",
+            observacionCatering: m.observacionCatering || "",
             ocupadosActivos: asientosActivos.length,
             huecosLibres: Math.max(0, m.capacidad - asientosActivos.length),
             confirmadosMesa,
@@ -6117,6 +6304,7 @@ function imprimirFallbackPDF(tituloDocumento, datos, incluirMenus) {
                     <span>${escaparHTML(m.formaEtiqueta)} · ${m.confirmadosMesa}/${m.capacidad} confirmados${incluirMenus ? ` · Adultos: ${m.adultosMesa} · Niños: ${m.ninosMesa} · Alergias: ${m.alergiasMesa}` : ""}</span>
                 </div>
                 ${m.nota ? `<div class="mesa-note">Nota: ${escaparHTML(m.nota)}</div>` : ""}
+                ${m.observacionCatering ? `<div class="mesa-catering-obs"><strong>Observación para catering:</strong> ${escaparHTML(m.observacionCatering).replace(/\r?\n/g, "<br>")}</div>` : ""}
                 <table>
                     <thead>
                         ${incluirMenus
@@ -6138,6 +6326,7 @@ function imprimirFallbackPDF(tituloDocumento, datos, incluirMenus) {
   .mesa-block { break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 14px; overflow: hidden; }
   .mesa-head { background: #833441; color: white; padding: 8px 12px; display: flex; justify-content: space-between; font-size: 13px; }
   .mesa-note { background: #fdf2f4; color: #833441; padding: 5px 12px; font-size: 11px; font-weight: bold; }
+  .mesa-catering-obs { background: #fffbeb; color: #78350f; border-left: 3px solid #d97706; padding: 6px 12px; font-size: 11px; line-height: 1.4; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { border-bottom: 1px solid #e2e8f0; padding: 6px 10px; text-align: left; }
   th { background: #f8fafc; font-size: 11px; text-transform: uppercase; color: #475569; }
@@ -6203,7 +6392,8 @@ async function exportarMesasPDF(botonEl = null) {
 
         datos.mesas.forEach(m => {
             const filasEstimadas = Math.max(1, m.comensales.length);
-            const altoEstimado = Math.max(52, 14 + filasEstimadas * 6.5);
+            const altoObsEst = m.observacionCatering ? 13 : 0;
+            const altoEstimado = Math.max(52, 14 + filasEstimadas * 6.5) + (m.nota ? 7 : 0) + altoObsEst;
 
             if (cursorY > 55 && cursorY + altoEstimado > 278) {
                 doc.addPage();
@@ -6235,6 +6425,10 @@ async function exportarMesasPDF(botonEl = null) {
                 doc.setTextColor(131, 52, 65);
                 doc.text(limpiarTextoPDF(`Ubicación / Nota: ${m.nota}`), 17, cursorY + 3.5);
                 cursorY += 7;
+            }
+
+            if (m.observacionCatering) {
+                cursorY = dibujarCajaObservacionCateringPDF(doc, m.observacionCatering, cursorY);
             }
 
             const bloqueTopY = cursorY;
@@ -6414,7 +6608,11 @@ async function exportarMesasConMenusPDF(botonEl = null) {
                     String(m.ninosMesa),
                     String(m.alergiasMesa),
                     m.pendientesMesa > 0 ? String(m.pendientesMesa) : "-",
-                    limpiarTextoPDF(m.nota || "-")
+                    limpiarTextoPDF(
+                        m.observacionCatering
+                            ? (m.nota ? `${m.nota} (Ver obs. catering)` : "Ver obs. catering")
+                            : (m.nota || "-")
+                    )
                 ]),
                 foot: [[
                     "",
@@ -6547,7 +6745,8 @@ async function exportarMesasConMenusPDF(botonEl = null) {
 
             datos.mesas.forEach(m => {
                 const filasEstimadas = Math.max(1, m.comensales.length);
-                const altoEstimado = 16 + filasEstimadas * 6.8 + (m.nota ? 6 : 0);
+                const altoObsEst = m.observacionCatering ? 13 : 0;
+                const altoEstimado = 16 + filasEstimadas * 6.8 + (m.nota ? 6 : 0) + altoObsEst;
 
                 if (cursorY > 45 && cursorY + Math.min(altoEstimado, 85) > 278) {
                     doc.addPage();
@@ -6583,6 +6782,10 @@ async function exportarMesasConMenusPDF(botonEl = null) {
                     doc.setTextColor(131, 52, 65);
                     doc.text(limpiarTextoPDF(`Nota de salón: ${m.nota}`), 17, cursorY + 3.4);
                     cursorY += 6;
+                }
+
+                if (m.observacionCatering) {
+                    cursorY = dibujarCajaObservacionCateringPDF(doc, m.observacionCatering, cursorY);
                 }
 
                 const filasComensales = m.comensales.length === 0

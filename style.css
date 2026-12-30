@@ -3909,14 +3909,13 @@ footer p {
 
 .seat-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
-  flex-wrap: wrap;
   position: relative;
   transition: opacity 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
@@ -3948,10 +3947,10 @@ footer p {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 16px;
   color: #94a3b8;
   font-size: 0.95rem;
   flex-shrink: 0;
-  margin-right: -3px;
   cursor: grab;
   transition: color 0.15s ease;
 }
@@ -3964,12 +3963,14 @@ footer p {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  margin-right: auto;
+  flex-shrink: 0;
 }
 
 .seat-mini-btn.seat-move-order-btn {
-  width: 24px;
-  height: 24px;
-  font-size: 0.78rem;
+  width: 26px;
+  height: 26px;
+  font-size: 0.8rem;
 }
 
 .seat-mini-btn:disabled {
@@ -3997,8 +3998,8 @@ footer p {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-width: 0;
-  flex: 1;
 }
 
 .seat-num {
@@ -4033,14 +4034,17 @@ footer p {
 .seat-person-details {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .seat-person-name {
-  font-size: 0.87rem;
+  font-size: 0.88rem;
   font-weight: 700;
   color: #0f172a;
   line-height: 1.25;
+  overflow-wrap: break-word;
 }
 
 .seat-row.is-no-asiste .seat-person-name {
@@ -4061,8 +4065,25 @@ footer p {
 .seat-right-controls {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  width: 100%;
+  min-width: 0;
   flex-wrap: wrap;
+  padding-top: 7px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.seat-row.is-confirmado .seat-right-controls {
+  border-top-color: rgba(16, 185, 129, 0.18);
+}
+
+.seat-row.is-pendiente .seat-right-controls {
+  border-top-color: rgba(245, 158, 11, 0.22);
+}
+
+.seat-row.is-no-asiste .seat-right-controls {
+  border-top-color: rgba(239, 68, 68, 0.18);
 }
 
 /* Etiquetas oficiales de estado en Mesa: Confirmado / FALTA POR CONFIRMAR / NO ASISTE */
@@ -4076,6 +4097,7 @@ footer p {
   padding: 3px 8px;
   border-radius: 20px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .seat-status-pill.confirmado {
@@ -4095,6 +4117,8 @@ footer p {
 
 .seat-move-select,
 .seat-mp-organize-select {
+  flex: 0 1 140px;
+  min-width: 96px;
   max-width: 145px;
   padding: 4px 6px;
   border-radius: 6px;
@@ -4132,6 +4156,7 @@ footer p {
   justify-content: center;
   cursor: pointer;
   font-size: 0.85rem;
+  flex-shrink: 0;
   transition: all 0.18s ease;
 }
 
@@ -4154,6 +4179,147 @@ footer p {
   background: #dc2626;
   color: white;
   border-color: #dc2626;
+}
+
+/* Bloque inline de observación por mesa para el catering (visible en PDF) */
+.mesa-catering-obs-wrap {
+  width: 100%;
+}
+
+.mesa-catering-obs-add-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px dashed #fbbf24;
+  background: #fffbeb;
+  color: #92400e;
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.mesa-catering-obs-add-btn:hover {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
+}
+
+.mesa-catering-obs-card {
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  border-left: 3.5px solid #d97706;
+  background: #fffbeb;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mesa-catering-obs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mesa-catering-obs-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+  color: #b45309;
+}
+
+.mesa-catering-obs-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #fcd34d;
+  background: white;
+  color: #92400e;
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.mesa-catering-obs-edit-btn:hover {
+  background: #fef3c7;
+  border-color: #d97706;
+}
+
+.mesa-catering-obs-text {
+  font-size: 0.82rem;
+  color: #451a03;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.mesa-catering-obs-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-radius: 10px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  padding: 10px;
+}
+
+.mesa-catering-obs-form-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #92400e;
+}
+
+.mesa-catering-obs-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: white;
+  color: #0f172a;
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.mesa-catering-obs-textarea:focus {
+  outline: none;
+  border-color: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
+}
+
+.mesa-catering-obs-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mesa-catering-obs-hint {
+  font-size: 0.72rem;
+  color: #92400e;
+  margin-right: auto;
 }
 
 /* Formulario rápido para añadir invitados previstos dentro de cada mesa */

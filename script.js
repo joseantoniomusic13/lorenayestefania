@@ -825,12 +825,32 @@ function construirDatosReserva(formElement, countVal, prefix = "public", origen 
 }
 
 /**
+ * Obtiene el Firebase ID Token actual si hay sesión de organizadora iniciada.
+ */
+async function obtenerAuthTokenHeaders() {
+    const headers = { "Content-Type": "application/json" };
+    try {
+        const currentUser = firestoreInstance && firestoreInstance.auth ? firestoreInstance.auth.currentUser : null;
+        if (currentUser && typeof currentUser.getIdToken === "function") {
+            const idToken = await currentUser.getIdToken();
+            if (idToken) {
+                headers["Authorization"] = `Bearer ${idToken}`;
+            }
+        }
+    } catch (e) {
+        console.warn("Aviso: No se pudo obtener el token de sesión:", e);
+    }
+    return headers;
+}
+
+/**
  * Envía copia espejo a Google Sheets (mantiene respaldo y bot de Telegram) a través de `/api/sheets`.
  */
 async function enviarEspejoGoogleSheets(reservaObj, prefijoTag = "", meta = {}) {
     const payload = {
         accion: meta.accion || "guardar",
         id: meta.id || "",
+        idempotencyKey: meta.idempotencyKey || "",
         asistencia: reservaObj.asistencia,
         numero_invitados: String(reservaObj.numero_invitados),
         nombres: prefijoTag ? `${prefijoTag} ${reservaObj.nombres}` : reservaObj.nombres,
@@ -839,17 +859,16 @@ async function enviarEspejoGoogleSheets(reservaObj, prefijoTag = "", meta = {}) 
     };
 
     try {
+        const headers = await obtenerAuthTokenHeaders();
         const res = await fetch("/api/sheets", {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
+            headers,
             body: JSON.stringify(payload)
         });
 
         // Fallback exclusivo si se abre en local con un servidor estático (sin servidor API)
         const contentType = res.headers.get("content-type") || "";
-        if ((!res.ok || !contentType.includes("application/json")) && esEntornoLocal()) {
+        if ((!res.ok || !contentType.includes("application/json")) && esEntornoLocal() && res.status === 404) {
             const localEnv = await cargarEnvLocalFallback();
             if (localEnv && localEnv.GOOGLE_SCRIPT_URL) {
                 await fetch(localEnv.GOOGLE_SCRIPT_URL, {
@@ -877,11 +896,10 @@ async function eliminarDeGoogleSheets(reserva) {
     };
 
     try {
+        const headers = await obtenerAuthTokenHeaders();
         const res = await fetch("/api/sheets", {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
+            headers,
             body: JSON.stringify(payload)
         });
 
@@ -891,7 +909,7 @@ async function eliminarDeGoogleSheets(reserva) {
         }
 
         // Fallback exclusivo si se abre en local con un servidor estático (sin servidor API)
-        if (esEntornoLocal()) {
+        if (esEntornoLocal() && res.status === 404) {
             const localEnv = await cargarEnvLocalFallback();
             if (localEnv && localEnv.GOOGLE_SCRIPT_URL) {
                 await fetch(localEnv.GOOGLE_SCRIPT_URL, {
@@ -1042,9 +1060,25 @@ function mostrarOverlayEnvioRsvp(estado, titulo, texto) {
     document.body.style.overflow = "hidden";
 }
 
+let enviandoReservaRsvp = false;
+let rsvpIdempotencyKeyActual = "";
+
+function generarIdempotencyKeyRsvp() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return "rsvp_" + window.crypto.randomUUID();
+    }
+    return "rsvp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 12);
+}
+
 if (rsvpForm) {
     rsvpForm.addEventListener("submit", async function (e) {
         e.preventDefault();
+
+        // Bloqueo anti-doble envío antes de cualquier await (incluyendo el modal de autobús)
+        if (enviandoReservaRsvp) {
+            return;
+        }
+        enviandoReservaRsvp = true;
 
         const btnSubmit = document.getElementById("btn-submit-rsvp");
         const formMessage = document.getElementById("form-message");
@@ -1058,6 +1092,7 @@ if (rsvpForm) {
         if (tieneBus) {
             const confirmadoBus = await solicitarConfirmacionAutobus(reservaData);
             if (!confirmadoBus) {
+                enviandoReservaRsvp = false;
                 return;
             }
         }
@@ -1079,6 +1114,10 @@ if (rsvpForm) {
         const enviosPrevios = obtenerConteoEnviosPreviosDispositivo();
         const numeroEnvioDispositivo = enviosPrevios + 1;
         const deviceId = obtenerDeviceIdLocal();
+        if (!rsvpIdempotencyKeyActual) {
+            rsvpIdempotencyKeyActual = generarIdempotencyKeyRsvp();
+        }
+        const idempotencyKey = rsvpIdempotencyKeyActual;
 
         try {
             const { db, reservasCollection } = await obtenerFirestore();
@@ -1093,19 +1132,21 @@ if (rsvpForm) {
             const savedDocId = docRef.id;
             localStorage.setItem("wedding_rsvp_doc_id", docRef.id);
 
-            // 2. Enviar en paralelo espejo a Google Sheets (respaldo + bot Telegram)
+            // 2. Enviar espejo a Google Sheets (respaldo + bot Telegram) con clave de idempotencia
             const tagSheets = numeroEnvioDispositivo >= 2
                 ? `[${numeroEnvioDispositivo}.ª RESERVA MISMO DISP.]`
                 : "";
             await enviarEspejoGoogleSheets(reservaData, tagSheets, {
                 accion: "crear",
-                id: savedDocId
+                id: savedDocId,
+                idempotencyKey
             });
 
             // 3. Guardar en localStorage el conteo de envíos del dispositivo (sin borrar reservas previas)
             localStorage.setItem("wedding_rsvp_status", "confirmed");
             localStorage.setItem("wedding_rsvp_count", String(numeroEnvioDispositivo));
             localStorage.setItem("wedding_rsvp_data", JSON.stringify(Object.fromEntries(formData.entries())));
+            rsvpIdempotencyKeyActual = "";
 
             // Evitar parpadeo brusco si el envío termina demasiado rápido
             const elapsedMs = Date.now() - envioInicioMs;
@@ -1143,6 +1184,7 @@ if (rsvpForm) {
                 btnSubmit.style.color = "";
                 btnSubmit.style.boxShadow = "";
                 btnSubmit.disabled = false;
+                enviandoReservaRsvp = false;
             }, 3500);
 
         } catch (error) {
@@ -1151,6 +1193,7 @@ if (rsvpForm) {
             btnSubmit.classList.remove("is-loading");
             btnSubmit.innerHTML = originalBtnText;
             btnSubmit.disabled = false;
+            enviandoReservaRsvp = false;
             if (formMessage) {
                 formMessage.style.display = "block";
                 formMessage.style.color = "#e74c3c";
@@ -1160,59 +1203,97 @@ if (rsvpForm) {
     });
 }
 
-// Pre-rellenar formulario público si el invitado ya confirmó desde su dispositivo
+// Avisar al invitado si ya confirmó desde este dispositivo SIN pre-rellenar el botón de envío
+// (evita duplicados accidentales cuando alguien entra solo a comprobar sus datos).
+function aplicarDatosGuardadosAlFormulario(savedData) {
+    if (!savedData || !savedData["guest-count"]) return;
+    const selectEl = document.getElementById("guest-count");
+    if (!selectEl) return;
+    selectEl.value = savedData["guest-count"];
+    selectEl.dispatchEvent(new Event("change"));
+
+    setTimeout(() => {
+        const form = document.getElementById("rsvp-form");
+        if (!form) return;
+        for (const key in savedData) {
+            if (key === "guest-count") continue;
+            const val = savedData[key];
+            const inputs = form.querySelectorAll(`[name="${key}"]`);
+            inputs.forEach(input => {
+                if (input.type === "radio" || input.type === "checkbox") {
+                    if (input.value === val) {
+                        input.checked = true;
+                        if (input.classList.contains("allergy-toggle")) {
+                            input.dispatchEvent(new Event("change"));
+                        }
+                    }
+                } else {
+                    input.value = val;
+                }
+            });
+        }
+    }, 50);
+}
+
+function construirResumenGuardadoHtml(savedData) {
+    if (!savedData || typeof savedData !== "object") return "";
+    const count = parseInt(savedData["guest-count"] || "0", 10);
+    if (!Number.isFinite(count) || count === 0) {
+        const nombres = String(savedData["nombres-no-asisten"] || "").trim();
+        return nombres
+            ? `<div style="margin-top:8px; font-size:0.9rem;"><strong>Última respuesta:</strong> No asisten (${escaparHTML(nombres)})</div>`
+            : "";
+    }
+    const lista = [];
+    for (let i = 1; i <= count; i++) {
+        const nom = String(savedData[`nombre-${i}`] || "").trim();
+        if (nom) lista.push(escaparHTML(nom));
+    }
+    if (lista.length === 0) return "";
+    return `<div style="margin-top:8px; font-size:0.9rem;"><strong>Última confirmación (${count}):</strong> ${lista.join(", ")}</div>`;
+}
+
 function loadSavedRsvpData() {
     const savedStatus = localStorage.getItem("wedding_rsvp_status");
-    if (savedStatus === "confirmed") {
-        const countPrev = obtenerConteoEnviosPreviosDispositivo();
-        const formMessage = document.getElementById("form-message");
-        if (formMessage) {
-            formMessage.style.display = "block";
-            formMessage.style.color = "var(--text-dark)";
-            formMessage.style.backgroundColor = "rgba(255, 255, 255, 0.6)";
-            formMessage.style.padding = "12px";
-            formMessage.style.borderRadius = "10px";
-            formMessage.innerHTML = countPrev > 1
-                ? `Ya se han enviado ${countPrev} confirmaciones desde este dispositivo. Si envías otra, se registrará como una nueva reserva (no se borran las anteriores).`
-                : "Ya enviaste tu confirmación anteriormente desde este dispositivo. Si envías el formulario de nuevo (por ejemplo, para otra persona), se guardará como una nueva reserva sin borrar la anterior.";
-        }
+    if (savedStatus !== "confirmed") return;
 
-        try {
-            const savedDataString = localStorage.getItem("wedding_rsvp_data");
-            if (savedDataString) {
-                const savedData = JSON.parse(savedDataString);
-                if (savedData["guest-count"]) {
-                    const selectEl = document.getElementById("guest-count");
-                    if (selectEl) {
-                        selectEl.value = savedData["guest-count"];
-                        selectEl.dispatchEvent(new Event("change"));
+    const countPrev = obtenerConteoEnviosPreviosDispositivo();
+    const formMessage = document.getElementById("form-message");
+    if (!formMessage) return;
 
-                        setTimeout(() => {
-                            const form = document.getElementById("rsvp-form");
-                            for (const key in savedData) {
-                                if (key === "guest-count") continue;
-                                const val = savedData[key];
-                                const inputs = form.querySelectorAll(`[name="${key}"]`);
-                                inputs.forEach(input => {
-                                    if (input.type === "radio" || input.type === "checkbox") {
-                                        if (input.value === val) {
-                                            input.checked = true;
-                                            if (input.classList.contains("allergy-toggle")) {
-                                                input.dispatchEvent(new Event("change"));
-                                            }
-                                        }
-                                    } else {
-                                        input.value = val;
-                                    }
-                                });
-                            }
-                        }, 50);
-                    }
-                }
-            }
-        } catch (e) {
-            console.error("Error cargando datos guardados:", e);
-        }
+    let savedData = null;
+    try {
+        const savedDataString = localStorage.getItem("wedding_rsvp_data");
+        if (savedDataString) savedData = JSON.parse(savedDataString);
+    } catch (e) {
+        console.error("Error cargando datos guardados:", e);
+    }
+
+    const textoBase = countPrev > 1
+        ? `Ya se han enviado <strong>${countPrev} confirmaciones</strong> desde este dispositivo.`
+        : "Ya enviaste tu confirmación desde este dispositivo.";
+
+    formMessage.style.display = "block";
+    formMessage.style.color = "var(--text-dark)";
+    formMessage.style.backgroundColor = "rgba(255, 255, 255, 0.72)";
+    formMessage.style.padding = "14px";
+    formMessage.style.borderRadius = "12px";
+    formMessage.innerHTML = `
+        <div>${textoBase} Para evitar duplicados, el formulario se muestra vacío.</div>
+        ${construirResumenGuardadoHtml(savedData)}
+        <div style="margin-top:10px; font-size:0.85rem; opacity:0.85;">
+            Si necesitas enviar la confirmación de <strong>otra persona</strong>, rellena el formulario arriba. Si quieres corregir datos ya enviados, escríbenos por WhatsApp.
+        </div>
+        ${savedData ? `<button type="button" id="btn-cargar-ultima-rsvp" class="btn-outline" style="margin-top:10px; padding:6px 14px; font-size:0.82rem;">Ver últimos datos enviados</button>` : ""}
+    `;
+
+    const btnCargarUltima = document.getElementById("btn-cargar-ultima-rsvp");
+    if (btnCargarUltima && savedData) {
+        btnCargarUltima.addEventListener("click", () => {
+            aplicarDatosGuardadosAlFormulario(savedData);
+            btnCargarUltima.remove();
+            mostrarToast("Datos anteriores cargados. Si vuelves a confirmar se creará una nueva reserva.", "info");
+        });
     }
 }
 
@@ -1384,7 +1465,7 @@ function cerrarModal() {
     }
 }
 
-/** Valida las credenciales del Área Privada contra `/api/auth` en Vercel */
+/** Valida las credenciales del Área Privada contra Firebase Authentication */
 async function validarCredenciales() {
     if (!inputUsuario || !inputPassword) return;
     const usuarioVal = inputUsuario.value.trim();
@@ -2475,6 +2556,68 @@ function calcularInfoDispositivos(reservasActivas) {
         }
     });
 
+    // Detección adicional de posibles duplicados por nombre completo exacto o teléfono repetido
+    const porNombre = new Map();
+    const porTelefono = new Map();
+
+    reservasActivas.forEach(r => {
+        const nombresInv = Array.isArray(r.invitados) && r.invitados.length > 0
+            ? r.invitados.map(i => i && i.nombre)
+            : dividirNombresPersonas(r.nombres);
+
+        nombresInv.forEach(nom => {
+            const norm = normalizarNombrePersona(nom);
+            if (norm && norm.length >= 6 && norm.includes(" ")) {
+                if (!porNombre.has(norm)) porNombre.set(norm, new Set());
+                porNombre.get(norm).add(r.id);
+            }
+        });
+
+        const telDigits = String(r.telefono || "").replace(/\D/g, "");
+        if (telDigits.length >= 9) {
+            const telKey = telDigits.slice(-9);
+            if (!porTelefono.has(telKey)) porTelefono.set(telKey, new Set());
+            porTelefono.get(telKey).add(r.id);
+        }
+    });
+
+    const coincidenciasPorReserva = new Map();
+    const añadirMotivo = (id, motivo) => {
+        if (!coincidenciasPorReserva.has(id)) coincidenciasPorReserva.set(id, new Set());
+        coincidenciasPorReserva.get(id).add(motivo);
+    };
+
+    porNombre.forEach((ids, normNombre) => {
+        if (ids.size >= 2) {
+            ids.forEach(id => añadirMotivo(id, `nombre repetido ("${normNombre}")`));
+        }
+    });
+    porTelefono.forEach((ids) => {
+        if (ids.size >= 2) {
+            ids.forEach(id => añadirMotivo(id, "teléfono repetido"));
+        }
+    });
+
+    coincidenciasPorReserva.forEach((motivosSet, id) => {
+        const motivos = Array.from(motivosSet);
+        const existing = mapa.get(id);
+        if (existing) {
+            existing.motivosDuplicado = motivos;
+            existing.esCoincidenciaDatos = true;
+        } else {
+            mapa.set(id, {
+                deviceId: "",
+                orden: 0,
+                total: 1,
+                esFallbackPrevio: false,
+                esMultiple: true,
+                esSegundaOMas: false,
+                esCoincidenciaDatos: true,
+                motivosDuplicado: motivos
+            });
+        }
+    });
+
     return mapa;
 }
 
@@ -3008,6 +3151,21 @@ function renderizarTarjetasReservas(reservas) {
                     <button type="button" class="app-device-alert-link" data-filter-device="${escaparAtributo(devInfo.deviceId)}">
                         Ver las ${devInfo.total}
                     </button>
+                </div>
+            `;
+        } else if (devInfo && devInfo.esCoincidenciaDatos && Array.isArray(devInfo.motivosDuplicado) && devInfo.motivosDuplicado.length > 0) {
+            const textoMotivos = devInfo.motivosDuplicado.join(" y ");
+            deviceBadge = `
+                <span class="app-device-badge warning" title="Posible duplicado detectado: ${escaparAtributo(textoMotivos)}">
+                    <i class="ph-fill ph-warning"></i> Posible duplicado
+                </span>
+            `;
+            deviceAlertHtml = `
+                <div class="app-device-alert-box">
+                    <div class="app-device-alert-content">
+                        <i class="ph-fill ph-warning"></i>
+                        <span><strong>Posible duplicado:</strong> coincide ${escaparHTML(textoMotivos)} con otra reserva activa.</span>
+                    </div>
                 </div>
             `;
         }
@@ -3641,7 +3799,10 @@ function exportarInformeCatering() {
     }
 
     const escaparCSV = (valor) => {
-        const str = String(valor ?? "").replace(/\r?\n/g, " ").trim();
+        let str = String(valor ?? "").replace(/\r?\n/g, " ").trim();
+        if (/^[=+\-@\t\r]/.test(str)) {
+            str = "'" + str;
+        }
         if (/[;"\n]/.test(str)) {
             return `"${str.replace(/"/g, '""')}"`;
         }
@@ -3939,6 +4100,13 @@ function abrirModalDetalle(reserva) {
             <div class="detalle-device-banner is-first">
                 <i class="ph ph-devices"></i>
                 <span>Este dispositivo ha enviado <strong>${devInfo.total} reservas activas</strong> (esta es la 1.ª).</span>
+            </div>
+        `;
+    } else if (devInfo && devInfo.esCoincidenciaDatos && Array.isArray(devInfo.motivosDuplicado) && devInfo.motivosDuplicado.length > 0) {
+        avisosDetalleHtml += `
+            <div class="detalle-device-banner">
+                <i class="ph-fill ph-warning"></i>
+                <span><strong>Posible duplicado:</strong> coincide ${escaparHTML(devInfo.motivosDuplicado.join(" y "))} con otra reserva activa. Comprueba si son las mismas personas.</span>
             </div>
         `;
     }
@@ -5661,7 +5829,10 @@ function exportarCroquisMesasCSV() {
     }
 
     const escaparCSV = (valor) => {
-        const str = String(valor ?? "").replace(/\r?\n/g, " ").trim();
+        let str = String(valor ?? "").replace(/\r?\n/g, " ").trim();
+        if (/^[=+\-@\t\r]/.test(str)) {
+            str = "'" + str;
+        }
         return /[;"\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
     };
 
@@ -5754,11 +5925,15 @@ function exportarCroquisMesasCSV() {
 
 let promesaLibreriasPDF = null;
 
-function cargarScriptExterno(url) {
+function cargarScriptExterno(url, integrity = "") {
     return new Promise((resolve, reject) => {
         const script = document.createElement("script");
         script.src = url;
         script.async = true;
+        if (integrity) {
+            script.integrity = integrity;
+            script.crossOrigin = "anonymous";
+        }
         script.onload = () => resolve();
         script.onerror = () => reject(new Error(`No se pudo cargar ${url}`));
         document.head.appendChild(script);
@@ -5766,20 +5941,23 @@ function cargarScriptExterno(url) {
 }
 
 /**
- * Carga bajo demanda jsPDF + jspdf-autotable con fallback entre CDNs para no penalizar la web pública.
+ * Carga bajo demanda jsPDF + jspdf-autotable con fallback entre CDNs y verificación SRI para no penalizar la web pública.
  */
 async function cargarLibreriasPDF() {
     if (window.jspdf && window.jspdf.jsPDF && (window.jspdf.jsPDF.API.autoTable || window.jspdf.autoTable)) {
         return window.jspdf.jsPDF;
     }
 
+    const JSPDF_SRI = "sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/";
+    const AUTOTABLE_SRI = "sha384-Xl/CUCfJbzsngMp0CFxkmF0VW/8C160IsGujqeQlIhaGxKz2+JsIGORFqtCPeldF";
+
     if (!promesaLibreriasPDF) {
         promesaLibreriasPDF = (async () => {
             if (!window.jspdf || !window.jspdf.jsPDF) {
                 try {
-                    await cargarScriptExterno("https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js");
+                    await cargarScriptExterno("https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js", JSPDF_SRI);
                 } catch (_) {
-                    await cargarScriptExterno("https://unpkg.com/jspdf@2.5.2/dist/jspdf.umd.min.js");
+                    await cargarScriptExterno("https://unpkg.com/jspdf@2.5.2/dist/jspdf.umd.min.js", JSPDF_SRI);
                 }
             }
 
@@ -5790,9 +5968,9 @@ async function cargarLibreriasPDF() {
             const tieneAutoTable = window.jspdf && (window.jspdf.jsPDF.API.autoTable || window.jspdf.autoTable);
             if (!tieneAutoTable) {
                 try {
-                    await cargarScriptExterno("https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js");
+                    await cargarScriptExterno("https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js", AUTOTABLE_SRI);
                 } catch (_) {
-                    await cargarScriptExterno("https://unpkg.com/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js");
+                    await cargarScriptExterno("https://unpkg.com/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js", AUTOTABLE_SRI);
                 }
             }
 
@@ -6334,9 +6512,16 @@ function imprimirFallbackPDF(tituloDocumento, datos, incluirMenus) {
   <h1>${escaparHTML(tituloDocumento)}</h1>
   <p class="sub">Lorena &amp; Estefanía · 15 de Mayo de 2027 · Jardines Pilar de la Dehesa</p>
   ${bloquesMesas}
-  <script>window.onload = function(){ window.print(); };<\/script>
 </body></html>`);
     ventana.document.close();
+    ventana.addEventListener("load", () => {
+        try {
+            ventana.focus();
+            ventana.print();
+        } catch (_) {
+            // Ignorar si el navegador bloquea print automático
+        }
+    });
 }
 
 /**

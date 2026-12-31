@@ -60,14 +60,20 @@ function enhanceResponse(res) {
 
 const apiHandlers = {
     "/api/config": require("./api/config"),
-    "/api/auth": require("./api/auth"),
     "/api/sheets": require("./api/sheets")
 };
 
 const server = http.createServer(async (req, res) => {
     enhanceResponse(res);
     const urlObj = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-    const pathname = decodeURIComponent(urlObj.pathname);
+    let pathname;
+    try {
+        pathname = decodeURIComponent(urlObj.pathname);
+    } catch (_) {
+        res.statusCode = 400;
+        res.end("Bad Request");
+        return;
+    }
 
     // 1. Rutas Serverless (/api/*)
     if (apiHandlers[pathname]) {
@@ -87,7 +93,8 @@ const server = http.createServer(async (req, res) => {
     if (
         normalized.split("/").some((part) => part.startsWith(".")) ||
         normalized.startsWith("/api/") ||
-        normalized === "/dev-server.js"
+        normalized === "/dev-server.js" ||
+        normalized === "/firestore.rules"
     ) {
         res.statusCode = 403;
         res.end("Forbidden");
@@ -96,9 +103,10 @@ const server = http.createServer(async (req, res) => {
 
     // 3. Servir archivos estáticos
     const relativePath = normalized === "/" ? "/index.html" : normalized;
-    const filePath = path.join(ROOT_DIR, relativePath);
+    const filePath = path.resolve(ROOT_DIR, "." + relativePath);
+    const rootWithSep = ROOT_DIR.endsWith(path.sep) ? ROOT_DIR : ROOT_DIR + path.sep;
 
-    if (!filePath.startsWith(ROOT_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (!filePath.startsWith(rootWithSep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
         res.statusCode = 404;
         res.end("Not Found");
         return;
